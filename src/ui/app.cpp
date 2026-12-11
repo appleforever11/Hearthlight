@@ -454,7 +454,7 @@ void App::draw_home(const Env &env, bool compare_held) {
     draw_text(canvas_, *font::label(), "Live preview", 688, 120, theme::text);
     draw_text(canvas_, *font::small(), "Hold Y for the original", 1208, 122, theme::text_faint, Align::Right);
     draw_preview_content(canvas_, 688, 158);
-    draw_text(canvas_, *font::small(), compare_held ? "Showing the original" : "Tinted live on this screen",
+    draw_text(canvas_, *font::small(), compare_held ? "Showing the original" : "This screen only (alpha)",
         1208, 304, compare_held ? theme::accent : theme::text_dim, Align::Right);
 
     // ---- Presets.

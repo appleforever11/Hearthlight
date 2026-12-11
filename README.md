@@ -94,6 +94,16 @@ and a way to reach the SD card.
 Hearthlight writes only inside `sdmc:/switch/Hearthlight/` (its settings file). It changes
 nothing else on the console.
 
+## Trying it on a console
+
+The alpha has not had its first run on hardware yet, so a report is worth a lot. An issue
+with these notes helps most:
+
+- Did it open, and did the picture look right (colors not swapped, nothing cut off)?
+- Did touches land where you tapped? Did the focus ring show for the controller?
+- On the About tab, the lines under Diagnostics, and what the two probe buttons print.
+- Anything odd after sleep, or when the console is docked.
+
 ## Controls
 
 | Input | Home | Everywhere else |

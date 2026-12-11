@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #if __has_include(<kaihen.h>)
@@ -35,6 +36,7 @@ constexpr const char *kConfigPath = "sdmc:/switch/Hearthlight/config.ini";
 App g_app;
 Config g_config;
 bool g_config_loaded = false, g_config_saved = true;
+int g_touch_space = 0; // 0: raw, 1: the layer's own pixels, 2: 1920 x 1080
 
 void on_save(const Config &config, void *) {
     g_config = config;
@@ -120,7 +122,12 @@ Diagnostics collect_diagnostics(bool docked, uint32_t seconds_of_day) {
 #endif
 
     diag.add("Mode: %s", docked ? "docked" : "handheld");
-    diag.add("Display layer: 1280 x 720, 2 buffers");
+    diag.add("Display layer: 1280 x 720");
+    switch (g_touch_space) {
+        case 1:  diag.add("Touch: reported in 1280 x 720"); break;
+        case 2:  diag.add("Touch: reported in 1920 x 1080, scaled"); break;
+        default: diag.add("Touch: raw coordinates, range not set"); break;
+    }
     diag.add("Config: %s", g_config_loaded ? "loaded from the SD card" : "defaults (no file yet)");
     char clock[16];
     format_clock(clock, sizeof(clock), seconds_of_day);
@@ -139,11 +146,23 @@ uint32_t map_buttons(u64 pad) {
            (pad & HidNpadButton_Plus ? kBtnPlus : 0u) | (pad & HidNpadButton_Minus ? kBtnMinus : 0u);
 }
 
-[[maybe_unused]] void fail(Result rc) {
+// Opens the display with two buffers, then with one if memory is tight.
+Result open_display(Framebuffer &fb) {
+    Result rc = framebufferCreate(&fb, nwindowGetDefault(), kWidth, kHeight, PIXEL_FORMAT_RGBA_8888, 2);
+    if (R_FAILED(rc)) {
+        framebufferClose(&fb);
+        rc = framebufferCreate(&fb, nwindowGetDefault(), kWidth, kHeight, PIXEL_FORMAT_RGBA_8888, 1);
+    }
+    // Switch 2 images are block-linear: we draw into a linear shadow buffer.
+    return R_SUCCEEDED(rc) ? framebufferMakeLinear(&fb) : rc;
+}
+
+[[noreturn]] void fail(Result rc) {
     // Nothing can be shown without the display. Hold a moment, then return to
-    // the homebrew menu; the code is kept for a debugger.
+    // the homebrew menu; the code is left for a debugger.
     (void)rc;
     svcSleepThread(3'000'000'000ull);
+    std::exit(1);
 }
 
 } // namespace
@@ -160,14 +179,15 @@ int main(int argc, char **argv) {
     PadState pad = {};
     padInitializeDefault(&pad);
 
+    // Touch coordinates in the layer's own pixels, so no scaling is needed.
+    if (R_SUCCEEDED(hidSetTouchScreenOutputRanges(kWidth, kHeight)))
+        g_touch_space = 1;
+    hidInitializeTouchScreen();
+
     Framebuffer fb = {};
-    Result rc = framebufferCreate(&fb, nwindowGetDefault(), kWidth, kHeight, PIXEL_FORMAT_RGBA_8888, 2);
-    if (R_SUCCEEDED(rc))
-        rc = framebufferMakeLinear(&fb); // Switch 2 images are block-linear: we draw into a linear shadow buffer
-    if (R_FAILED(rc)) {
+    if (R_FAILED(open_display(fb))) {
         framebufferClose(&fb);
-        fail(rc);
-        return 1;
+        fail(MAKERESULT(Module_Libnx, LibnxError_BadGfxInit));
     }
 
     uint32_t seconds_of_day = 12u * 3600u;
@@ -182,8 +202,8 @@ int main(int argc, char **argv) {
     bool touch_active = false;
     uint32_t touch_id = 0;
     float touch_scale = 1.0f;
-    int touch_space = 0; // 0: unknown, 1: 1280 x 720, 2: 1920 x 1080
     bool diagnostics_current = true, was_hidden = false;
+    int clock_polls = 0;
 
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -203,12 +223,9 @@ int main(int argc, char **argv) {
             for (s32 i = 0; i < touch.count && i < 16; ++i)
                 if (touch_active && touch.touches[i].finger_id == touch_id)
                     best = &touch.touches[i];
-            // Coordinates larger than our layer mean a finer touch space.
-            if (touch_space == 0 && (best->x >= static_cast<u32>(kWidth) || best->y >= static_cast<u32>(kHeight))) {
-                touch_space = 2, touch_scale = 2.0f / 3.0f;
-                diagnostics_current = false;
-            } else if (touch_space == 0) {
-                touch_space = 1;
+            if (g_touch_space == 0 && (best->x >= static_cast<u32>(kWidth) || best->y >= static_cast<u32>(kHeight))) {
+                // No range was set: coordinates larger than the layer mean a 1920 x 1080 touch space.
+                g_touch_space = 2, touch_scale = 2.0f / 3.0f;
                 diagnostics_current = false;
             }
             input.touch_active = true;
@@ -223,9 +240,10 @@ int main(int argc, char **argv) {
 
         Env env = {};
         env.docked = appletGetOperationMode() == AppletOperationMode_Console;
-        if (!time_of_day(env.seconds_of_day))
-            env.seconds_of_day = seconds_of_day;
-        seconds_of_day = env.seconds_of_day;
+        // The clock moves a minute at a time: asking twice a second is plenty.
+        if (clock_polls++ % 32 == 0)
+            time_of_day(seconds_of_day);
+        env.seconds_of_day = seconds_of_day;
 
         g_app.update(input, env);
         if (g_app.wants_exit())
