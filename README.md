@@ -1,0 +1,154 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Hearthlight" width="100%">
+</p>
+
+**Hearthlight** is [Fizeau](https://github.com/averne/Fizeau)'s screen-color engine rebuilt for
+Nintendo Switch 2 homebrew, behind a simpler interface. *Warm light for late nights.*
+
+| | |
+|---|---|
+| ![](screenshots/01-home-night.png) | ![](screenshots/02-home-pinned-candle.png) |
+| Night, following the clock | Candle, pinned with one tap |
+| ![](screenshots/06-fine-tune.png) | ![](screenshots/07-schedule.png) |
+| Every setting, as a slider | The day/night schedule |
+
+> ### Read this first
+>
+> **1. This alpha tints only Hearthlight's own screen.** It does **not** yet tint the HOME
+> menu, games, or anything outside the app. On Switch 2 there is no known way for homebrew
+> to color the whole display, and finding one is the open problem this project exists for.
+> See [Where it is stuck](#where-it-is-stuck).
+>
+> **2. The `.nro` has not been run on a Switch 2 by its author yet.** It was built for the
+> Switch 2 and checked structurally, and the same app code passes its self-tests on a desktop,
+> but the first run on real hardware is still to happen. If you try it, please say what
+> happened in an issue: it helps more than you'd think.
+>
+> **3. The screenshots are renders of the app's real UI code on a desktop**, not photos of a
+> console. The Switch 2 build draws with the same code.
+
+![Night, candle, day and the filter held off](screenshots/tint-comparison.png)
+
+## What works in this alpha
+
+- **The complete Fizeau color engine**, with the same math: color temperature (1000–10000 K),
+  saturation, hue, contrast, gamma, luminance, color range, output channels and the
+  single-channel filter.
+- **Six looks**: Day, Evening, Night, Candle, and two customs you edit in the app.
+- **One-tap presets.** Tap or click a look to pin it. Tap it again to go back to the schedule.
+- **A day/night schedule** driven by the console clock, with smooth half-hour fades at dusk and
+  dawn. Handheld and docked can share a schedule or keep their own.
+- **Strength**: blends the whole effect back toward untouched, so "a little warmer" is one slider.
+- **Dim when idle**, after 1, 5, 10 or 30 minutes.
+- **Hold Y** to see the original while comparing.
+- Touch and gamepad, with the focus ring showing where a controller is.
+- Settings saved to `sdmc:/switch/Hearthlight/config.ini`, a plain INI you can also edit by hand.
+- An **About** screen with diagnostics and two probes that list which display and system
+  services this process can reach. That list is the evidence behind the roadblock below.
+
+## What does not work yet
+
+- **Tint outside the app.** HOME menu, games and other homebrew are not colored.
+- **A background service or overlay.** Hearthlight only runs while it is open.
+
+## Where it is stuck
+
+**How Fizeau does it on Switch 1.** Fizeau is a system module. It programs the Tegra display
+controller's color management unit directly (through `/dev/nvdisp-disp0`), so every frame the
+compositor sends to the panel passes through its color transform, whatever app drew it.
+
+**Why that path is closed on Switch 2** (firmware 23.x, kaiHEN homebrew):
+
+1. **An app only gets its own layer.** Display output goes through a new compositor (VI2), and
+   an app reaches it only through a per-process graphics supervisor. That gives the app its own
+   layer on the display, with no color, LUT or gamma controls on it.
+2. **The manager services are denied.** A normal app process is not allowed to open the video
+   manager services (`vi:s`, `vi:m`) or the display devices that Fizeau uses.
+3. **Background plugins cannot reach the display at all.** A resident kaiHEN plugin has no way
+   to own a layer, so an overlay on top of other apps is not available either.
+4. **No color command is known.** Neither libounce nor any public documentation describes a
+   color transform anywhere in Switch 2's display path.
+
+**What it would take.** Reverse engineering Switch 2's compositor to find one of three things:
+a color-transform command on a layer or display, a way for a background process to own an
+overlay layer, or a hook inside the compositor itself. Hearthlight's engine, presets and
+schedule are ready and waiting for that piece.
+
+The **About → Probe display / Probe services** buttons print exactly which services a homebrew
+process can open on your console. Results from different setups are welcome in an issue.
+
+If you know VI2's command tables, or have reversed another part of the Switch 2 display path,
+please get in touch.
+
+## Install
+
+You need a Switch 2 with homebrew menu access (kaiHEN and its menu are what this is built for)
+and a way to reach the SD card.
+
+1. Download `Hearthlight.nro` from [Releases](../../releases).
+2. Put it on the SD card as `sdmc:/switch/Hearthlight/Hearthlight.nro`.
+   The folder form is what the homebrew menu expects.
+3. Open the homebrew menu and choose Hearthlight.
+
+Hearthlight writes only inside `sdmc:/switch/Hearthlight/` (its settings file). It changes
+nothing else on the console.
+
+## Controls
+
+| Input | Home | Everywhere else |
+|---|---|---|
+| Tap / D-pad + A | Choose a look, move the Strength slider, open the schedule | Change the focused control |
+| **L / R** | Previous / next look (pins it) | |
+| **X** | Auto (follow the clock) or Pinned | |
+| **Hold Y** | Show the original | Show the original |
+| **−** | Pause / resume the filter | |
+| **B** | | Back to Home |
+| **+** | Save and exit | Save and exit |
+
+On a slider, Left and Right change the value and Up and Down move on. Times move in 15-minute steps.
+
+## For Fizeau users
+
+| Fizeau | Hearthlight |
+|---|---|
+| Color temperature, saturation, hue, contrast, gamma, range, luminance | Same, on the Fine-tune tab |
+| Components, filters | "Channels" and "Filter", same behaviour: unticked channels are left unchanged |
+| Profiles with custom names | Six looks; names are edited in `config.ini` |
+| Dusk / dawn schedule with fades | Same idea, shown on a timeline; the fade windows are 30 minutes |
+| Dimming timeout | "Dim when idle": off, 1, 5, 10 or 30 minutes |
+| Handheld / docked settings | One schedule for both, or a separate docked one |
+| System-wide tint | **Not yet** (see above) |
+| Overlay menu for changing settings in game | Not included: with no system-wide tint, it would have nothing to control |
+
+## Build from source
+
+**Switch 2 `.nro`**: a devkitPro installation with libounce.
+
+```sh
+export DEVKITPRO=/opt/devkitpro
+make            # -> Hearthlight.nro
+```
+
+**On a desktop**: the same app code builds into a simulator that runs the self-tests and
+renders the screenshots. It needs a C++20 compiler and zlib.
+
+```sh
+make -f Makefile.host test    # interaction and engine self-tests
+make -f Makefile.host shots   # screenshots/ (needs Python with Pillow)
+```
+
+`tools/fontgen.py` regenerates the embedded bitmap font from Inter, and
+`tools/make_icon.py` regenerates the icon and banner.
+
+## Credits and license
+
+- **Color engine and schedule logic** are ported from [Fizeau](https://github.com/averne/Fizeau)
+  by averne.
+- Hearthlight's code is licensed under the **GNU General Public License v2 or later**;
+  see [LICENSE](LICENSE).
+- Built with [libounce](https://github.com/ouncebrew/libounce) (ISC) and the
+  [kaiHEN](https://github.com/ouncebrew/kaihen) headers (ISC).
+- Typeface: [Inter](https://rsms.me/inter) by Rasmus Andersson, SIL Open Font License 1.1;
+  see [licenses/Inter-OFL.txt](licenses/Inter-OFL.txt).
+
+Hearthlight is not affiliated with Nintendo.

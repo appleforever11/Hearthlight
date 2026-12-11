@@ -1,0 +1,16 @@
+# Build output
+build/
+*.elf
+*.nacp
+*.lst
+*.map
+*.dSYM/
+
+# The simulator binary and its screenshots are built from source
+hearthlight-sim
+sim/build/
+
+# The .nro is attached to each release rather than kept in git
+*.nro
+
+.DS_Store
