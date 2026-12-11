@@ -202,11 +202,12 @@ void App::compute_effective(const Env &env) {
     settings = apply_strength(settings, static_cast<float>(cfg_.strength) / 100.0f);
 
     // Dimming: after the configured idle time, as Fizeau's dimming_timeout
-    // does. It only ever darkens the look that is already in effect.
+    // does, down to the dim level Fizeau uses. A look that is already darker
+    // than that level goes one step further down instead, so dimming shows.
     uint32_t idle_ms = input_.now_ms - idle_since_ms_;
     if (cfg_.active && sched.dimming_timeout_s && idle_ms >= sched.dimming_timeout_s * 1000u) {
         float dimmed = env.docked ? kDimmedLumaDocked : kDimmedLumaHandheld;
-        settings.luminance = std::min(settings.luminance, dimmed);
+        settings.luminance = settings.luminance > dimmed ? dimmed : std::max(settings.luminance + dimmed, -1.0f);
     }
 
     effective_ = settings;

@@ -138,6 +138,13 @@ void Ui::move_focus(uint32_t direction) {
         focus_id_ = prev_[0].id;
 }
 
+bool Ui::hit_test(float x, float y) const {
+    for (int i = prev_count_ - 1; i >= 0; --i)
+        if (prev_[i].rect.contains(x, y))
+            return true;
+    return false;
+}
+
 void Ui::begin() {
     clicked_id_ = -1, changed_id_ = -1, changed = false, focus_moved_ = false;
     const Widget *focused = find(prev_, prev_count_, focus_id_);

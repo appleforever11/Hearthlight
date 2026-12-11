@@ -29,6 +29,9 @@ namespace {
 
 constexpr const char *kVersion = "0.1.0";
 constexpr int kWidth = 1280, kHeight = 720;
+// The handheld panel, 1920 x 1080, scaled down to the layer. Touch may arrive
+// in panel pixels if the console refuses the output range asked for below.
+constexpr float kPanelToLayer = 2.0f / 3.0f;
 // The app's only writing goes to this folder, next to its own .nro.
 constexpr const char *kDirectory = "sdmc:/switch/Hearthlight";
 constexpr const char *kConfigPath = "sdmc:/switch/Hearthlight/config.ini";
@@ -36,7 +39,8 @@ constexpr const char *kConfigPath = "sdmc:/switch/Hearthlight/config.ini";
 App g_app;
 Config g_config;
 bool g_config_loaded = false, g_config_saved = true;
-int g_touch_space = 0; // 0: raw, 1: the layer's own pixels, 2: 1920 x 1080
+int g_touch_space = 0; // 0: unknown, 1: the layer's own pixels
+bool g_touch_on = false;
 
 void on_save(const Config &config, void *) {
     g_config = config;
@@ -47,6 +51,15 @@ void on_save(const Config &config, void *) {
 // A Result as "module-description", the form error screens use.
 void describe_result(char *buf, size_t size, Result rc) {
     std::snprintf(buf, size, "%u-%04u", static_cast<unsigned>(R_MODULE(rc)), static_cast<unsigned>(R_DESCRIPTION(rc)));
+}
+
+// The touch screen reports nothing until it is activated. This is the command
+// hidInitializeTouchScreen sends (libounce's ActivateTouchScreen), with the
+// result kept instead of the abort that helper causes when it is refused:
+// without touch, the gamepad still runs everything.
+bool activate_touch() {
+    const u64 aruid = appletGetAppletResourceUserId();
+    return R_SUCCEEDED(serviceDispatchIn(hidGetServiceSession(), 11, aruid, .in_send_pid = true));
 }
 
 // Opens each service and closes it again at once: a read-only check of what
@@ -123,11 +136,12 @@ Diagnostics collect_diagnostics(bool docked, uint32_t seconds_of_day) {
 
     diag.add("Mode: %s", docked ? "docked" : "handheld");
     diag.add("Display layer: 1280 x 720");
-    switch (g_touch_space) {
-        case 1:  diag.add("Touch: reported in 1280 x 720"); break;
-        case 2:  diag.add("Touch: reported in 1920 x 1080, scaled"); break;
-        default: diag.add("Touch: raw coordinates, range not set"); break;
-    }
+    if (!g_touch_on)
+        diag.add("Touch: not available (the console refused it)");
+    else if (g_touch_space == 1)
+        diag.add("Touch: reported in 1280 x 720");
+    else
+        diag.add("Touch: no range set, judged per tap");
     diag.add("Config: %s", g_config_loaded ? "loaded from the SD card" : "defaults (no file yet)");
     char clock[16];
     format_clock(clock, sizeof(clock), seconds_of_day);
@@ -179,10 +193,11 @@ int main(int argc, char **argv) {
     PadState pad = {};
     padInitializeDefault(&pad);
 
-    // Touch coordinates in the layer's own pixels, so no scaling is needed.
+    // Touch in the layer's own pixels, so no scaling is needed. It has to be
+    // asked for before the touch screen is activated.
     if (R_SUCCEEDED(hidSetTouchScreenOutputRanges(kWidth, kHeight)))
         g_touch_space = 1;
-    hidInitializeTouchScreen();
+    g_touch_on = activate_touch();
 
     Framebuffer fb = {};
     if (R_FAILED(open_display(fb))) {
@@ -198,11 +213,13 @@ int main(int argc, char **argv) {
     g_app.set_config(config);
 
     Canvas canvas;
-    uint64_t held_last = 0, now_ms = 0, frame_tick = armGetSystemTick();
+    const uint64_t start_tick = armGetSystemTick();
+    uint64_t held_last = 0, frame_tick = start_tick;
     bool touch_active = false;
     uint32_t touch_id = 0;
     float touch_scale = 1.0f;
-    bool diagnostics_current = true, was_hidden = false;
+    float touch_x = 0.0f, touch_y = 0.0f; // The finger's last position
+    bool was_hidden = false;
     int clock_polls = 0;
 
     while (appletMainLoop()) {
@@ -210,7 +227,9 @@ int main(int argc, char **argv) {
         const uint64_t held = padGetButtons(&pad);
 
         Input input = {};
-        input.now_ms = static_cast<uint32_t>(now_ms);
+        // The app's time is the console's, so idle dimming keeps real time.
+        const uint32_t now_ms = static_cast<uint32_t>(armTicksToNs(armGetSystemTick() - start_tick) / 1'000'000ull);
+        input.now_ms = now_ms;
         input.held = map_buttons(held);
         input.pressed = map_buttons(held & ~held_last);
         input.released = map_buttons(held_last & ~held);
@@ -218,28 +237,45 @@ int main(int argc, char **argv) {
 
         // The first finger that touches stays the one followed.
         HidTouchScreenState touch = {};
-        if (hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0) {
+        if (g_touch_on && hidGetTouchScreenStates(&touch, 1) > 0 && touch.count > 0) {
             const HidTouchState *best = &touch.touches[0];
             for (s32 i = 0; i < touch.count && i < 16; ++i)
                 if (touch_active && touch.touches[i].finger_id == touch_id)
                     best = &touch.touches[i];
-            if (g_touch_space == 0 && (best->x >= static_cast<u32>(kWidth) || best->y >= static_cast<u32>(kHeight))) {
-                // No range was set: coordinates larger than the layer mean a 1920 x 1080 touch space.
-                g_touch_space = 2, touch_scale = 2.0f / 3.0f;
-                diagnostics_current = false;
-            }
             input.touch_active = true;
             input.touch_pressed = !touch_active;
-            input.touch_x = static_cast<float>(best->x) * touch_scale;
-            input.touch_y = static_cast<float>(best->y) * touch_scale;
+            if (g_touch_space == 0 && input.touch_pressed) {
+                // No range was set, so the coordinate space is unknown. Take the
+                // press the way it lands on a control: as given, else as panel pixels.
+                const float x = static_cast<float>(best->x), y = static_cast<float>(best->y);
+                const bool panel = !g_app.touch_hits(x, y) && g_app.touch_hits(x * kPanelToLayer, y * kPanelToLayer);
+                touch_scale = panel ? kPanelToLayer : 1.0f;
+            }
+            input.touch_x = touch_x = static_cast<float>(best->x) * touch_scale;
+            input.touch_y = touch_y = static_cast<float>(best->y) * touch_scale;
             touch_active = true, touch_id = best->finger_id;
         } else {
+            // A lift reports no position: the release lands where the finger last was.
             input.touch_released = touch_active;
+            input.touch_x = touch_x, input.touch_y = touch_y;
             touch_active = false;
         }
 
         Env env = {};
         env.docked = appletGetOperationMode() == AppletOperationMode_Console;
+
+        // With the HOME menu open or the console asleep the display takes no
+        // frames; waiting for it would only run into its timeout.
+        const AppletFocusState focus = appletGetFocusState();
+        const bool visible = focus != AppletFocusState_OutOfFocus && focus != AppletFocusState_Background;
+        if (was_hidden && visible) {
+            // Back from elsewhere: the idle timer starts afresh, and the clock
+            // may have moved.
+            was_hidden = false;
+            clock_polls = 0;
+            g_app.resume(now_ms);
+        }
+
         // The clock moves a minute at a time: asking twice a second is plenty.
         if (clock_polls++ % 32 == 0)
             time_of_day(seconds_of_day);
@@ -248,11 +284,6 @@ int main(int argc, char **argv) {
         g_app.update(input, env);
         if (g_app.wants_exit())
             break;
-
-        // With the HOME menu open or the console asleep the display takes no
-        // frames; waiting for it would only run into its timeout.
-        const AppletFocusState focus = appletGetFocusState();
-        const bool visible = focus != AppletFocusState_OutOfFocus && focus != AppletFocusState_Background;
 
         if (g_app.dirty() && visible) {
             u32 stride = 0;
@@ -278,22 +309,17 @@ int main(int argc, char **argv) {
             g_app.presented();
             was_hidden = true;
         }
-        if (was_hidden && visible) {
-            was_hidden = false;
-            g_app.invalidate();
-        } else if (!g_app.dirty() && !diagnostics_current) {
-            g_app.update_diagnostics(collect_diagnostics(env.docked, env.seconds_of_day));
-            diagnostics_current = true;
-        }
 
         // About 60 polls a second; a redraw is paced by the display itself.
         const uint64_t elapsed_ns = armTicksToNs(armGetSystemTick() - frame_tick);
         if (elapsed_ns < 16'000'000ull)
             svcSleepThread(static_cast<s64>(16'000'000ull - elapsed_ns));
         frame_tick = armGetSystemTick();
-        now_ms += 16;
     }
 
+    // The system can close the app before a change's delayed save comes due.
+    if (g_app.save_pending())
+        g_app.save_now();
     framebufferClose(&fb);
     return 0;
 }

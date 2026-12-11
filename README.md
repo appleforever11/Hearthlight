@@ -20,9 +20,10 @@ Nintendo Switch 2 homebrew, behind a simpler interface. *Warm light for late nig
 > See [Where it is stuck](#where-it-is-stuck).
 >
 > **2. The `.nro` has not been run on a Switch 2 by its author yet.** It was built for the
-> Switch 2 and checked structurally, and the same app code passes its self-tests on a desktop,
-> but the first run on real hardware is still to happen. If you try it, please say what
-> happened in an issue: it helps more than you'd think.
+> Switch 2 and checked structurally. The app code passes its self-tests on a desktop, and so
+> does the Switch 2 entry point, run there against a stand-in for libounce that follows
+> libounce's own source. Neither is the real console: the first run on hardware is still to
+> happen. If you try it, please say what happened in an issue: it helps more than you'd think.
 >
 > **3. The screenshots are renders of the app's real UI code on a desktop**, not photos of a
 > console. The Switch 2 build draws with the same code.
@@ -101,6 +102,9 @@ with these notes helps most:
 
 - Did it open, and did the picture look right (colors not swapped, nothing cut off)?
 - Did touches land where you tapped? Did the focus ring show for the controller?
+- With "Dim when idle" set: after that long without input, did the picture get darker, and
+  did a touch bring it back?
+- With the HOME menu opened over it and closed again: did it come back unchanged?
 - On the About tab, the lines under Diagnostics, and what the two probe buttons print.
 - Anything odd after sleep, or when the console is docked.
 
@@ -126,7 +130,7 @@ On a slider, Left and Right change the value and Up and Down move on. Times move
 | Components, filters | "Channels" and "Filter", same behaviour: unticked channels are left unchanged |
 | Profiles with custom names | Six looks; names are edited in `config.ini` |
 | Dusk / dawn schedule with fades | Same idea, shown on a timeline; the fade windows are 30 minutes |
-| Dimming timeout | "Dim when idle": off, 1, 5, 10 or 30 minutes |
+| Dimming timeout | "Dim when idle": off, 1, 5, 10 or 30 minutes, down to Fizeau's own dim level |
 | Handheld / docked settings | One schedule for both, or a separate docked one |
 | System-wide tint | **Not yet** (see above) |
 | Overlay menu for changing settings in game | Not included: with no system-wide tint, it would have nothing to control |
@@ -144,9 +148,18 @@ make            # -> Hearthlight.nro
 renders the screenshots. It needs a C++20 compiler and zlib.
 
 ```sh
-make -f Makefile.host test    # interaction and engine self-tests
-make -f Makefile.host shots   # screenshots/ (needs Python with Pillow)
+make -f Makefile.host test           # engine, interaction and entry-point tests
+make -f Makefile.host platform-test  # the Switch 2 entry point alone, one scenario per line
+make -f Makefile.host shots          # screenshots/ (needs Python with Pillow)
 ```
+
+The entry-point tests build `src/platform/switch_main.cpp` against `sim/mock/`, a stand-in for
+the libounce calls it makes whose rules are taken from libounce's source: the display's waits
+and two-second timeouts, the touch screen's activation and coordinate range, the applet's
+focus state. They then run `main()` through sessions of their own: tapping presets and running
+the probes, the HOME menu opening over the app and closing again, the system asking the app to
+quit before a change is saved, a console with no clock, no HEN or no touch screen, and one
+that reports touch in the wrong coordinate space.
 
 `tools/fontgen.py` regenerates the embedded bitmap font from Inter, and
 `tools/make_icon.py` regenerates the icon and banner.

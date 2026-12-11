@@ -40,12 +40,6 @@ public:
     App();
 
     void init(const Hooks &hooks, const Diagnostics &diagnostics);
-    // Refreshes the facts the About screen shows, e.g. once hardware details are known.
-    void update_diagnostics(const Diagnostics &diagnostics) {
-        diag_ = diagnostics;
-        if (screen_ == Screen::About)
-            changed();
-    }
     // Installs a configuration, e.g. one loaded from the SD card.
     void set_config(Config config);
 
@@ -54,11 +48,15 @@ public:
     void update(const Input &input, const Env &env);
     void render(Canvas &canvas);
     void presented() { dirty_ = false; }
-    // Forces the next frame to be drawn, e.g. after the display was not updated.
-    void invalidate() { dirty_ = true; }
+    // Back after the display was elsewhere (HOME menu, sleep): draw, and start
+    // the idle timer afresh so dimming does not fire the moment the user returns.
+    void resume(uint32_t now_ms) { idle_since_ms_ = now_ms, dirty_ = true; }
 
     bool dirty() const { return dirty_; }
     bool wants_exit() const { return exit_; }
+    // A change is still waiting for its delayed save; the platform saves
+    // before closing (save_now()).
+    bool save_pending() const { return save_pending_; }
     // The color transform for the frame just rendered, and whether to apply
     // it (false while the original is being compared or the filter is paused).
     const TintTables &tint() const { return tint_; }
@@ -74,6 +72,9 @@ public:
     Screen screen() const { return screen_; }
     // The widget the gamepad focus is on, or -1.
     int focused_id() const { return ui_.focus_id(); }
+    // True when a touch at (x, y), in screen pixels, would land on a control.
+    // Lets the platform code tell touch coordinate spaces apart.
+    bool touch_hits(float x, float y) const { return ui_.hit_test(x, y); }
     // The look the tint comes from when the filter is pinned: -1 when it follows the schedule.
     int pinned_look() const { return cfg_.manual ? cfg_.manual_look : -1; }
 

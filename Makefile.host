@@ -1,26 +1,41 @@
 # Host build: the same app code, run on a desktop for screenshots and tests.
-#   make -f Makefile.host test   # interaction and engine self-tests
-#   make -f Makefile.host shots  # screenshots into ./screenshots
-#   make -f Makefile.host sim    # build hearthlight-sim
+#   make -f Makefile.host test           # engine, interaction and entry-point tests
+#   make -f Makefile.host platform-test  # the Switch 2 entry point against a libounce mock
+#   make -f Makefile.host shots          # screenshots into ./screenshots
+#   make -f Makefile.host sim            # build hearthlight-sim
 CXX      ?= clang++
 CXXFLAGS ?= -std=c++20 -O2 -g -Wall -Wextra -Wno-unused-parameter -fcolor-diagnostics
 INCLUDES := -Isrc
+MOCK_DIR := sim/mock
 APP_SRCS := $(wildcard src/core/*.cpp) $(wildcard src/gfx/*.cpp) $(wildcard src/ui/*.cpp)
 SIM_SRCS := sim/sim_main.cpp sim/png.cpp
+HEADERS  := $(wildcard src/*/*.h)
 
-.PHONY: all sim test shots clean
+.PHONY: all sim test platform-test shots clean
 all: sim
 
 sim/build:
 	@mkdir -p sim/build
 
-hearthlight-sim: $(APP_SRCS) $(SIM_SRCS) $(wildcard src/*/*.h) sim/png.h | sim/build
+hearthlight-sim: $(APP_SRCS) $(SIM_SRCS) $(HEADERS) sim/png.h | sim/build
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ $(APP_SRCS) $(SIM_SRCS) -lz
 
 sim: hearthlight-sim
 
-test: hearthlight-sim
+# The entry point's main() becomes an ordinary function, compiled against the
+# mock's switch.h in place of libounce's.
+sim/build/switch_main.o: src/platform/switch_main.cpp $(HEADERS) $(MOCK_DIR)/switch.h $(MOCK_DIR)/kaihen.h | sim/build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -I$(MOCK_DIR) -Dmain=hearthlight_main -c -o $@ $<
+
+hearthlight-platform-test: $(APP_SRCS) sim/build/switch_main.o tests/test_platform.cpp $(HEADERS) $(MOCK_DIR)/switch.h $(MOCK_DIR)/kaihen.h | sim/build
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -I$(MOCK_DIR) -o $@ $(APP_SRCS) sim/build/switch_main.o tests/test_platform.cpp
+
+test: hearthlight-sim hearthlight-platform-test
 	./hearthlight-sim --test
+	./hearthlight-platform-test
+
+platform-test: hearthlight-platform-test
+	./hearthlight-platform-test
 
 shots: hearthlight-sim
 	@mkdir -p screenshots
@@ -28,5 +43,5 @@ shots: hearthlight-sim
 	python3 tools/collage.py screenshots
 
 clean:
-	rm -f hearthlight-sim
+	rm -f hearthlight-sim hearthlight-platform-test
 	rm -rf sim/build

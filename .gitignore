@@ -6,8 +6,9 @@ build/
 *.map
 *.dSYM/
 
-# The simulator binary and its screenshots are built from source
+# The test binaries are built from source
 hearthlight-sim
+hearthlight-platform-test
 sim/build/
 
 # The .nro is attached to each release rather than kept in git

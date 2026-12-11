@@ -55,6 +55,8 @@ public:
     bool interacted() const { return changed || clicked_id_ >= 0 || focus_moved_; }
     bool focus_moved() const { return focus_moved_; }
     int focus_id() const { return focus_id_; }
+    // True when a point lies on a widget of the frame already on screen.
+    bool hit_test(float x, float y) const;
     bool has_focus(int id) const { return focus_id_ == id; }
     void set_focus(int id) { focus_id_ = id; }
     // Forgets the previous frame's widgets. Call when the screen changes or a
