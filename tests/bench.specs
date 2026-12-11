@@ -1,0 +1,10 @@
+# The link of libounce's switch.specs, with the bench's script ahead of the
+# console's: this linker resolves an INSERT against the script that follows it.
+# (A "+" spec is appended to the one before it, so this file is used instead of
+# switch.specs, not with it, or the console's script would be named twice.)
+# Run from this folder: bench.ld is found relative to it.
+*link:
++ -T bench.ld -T %:getenv(DEVKITPRO /libounce/switch.ld) -pie --no-dynamic-linker --spare-dynamic-tags=0 --gc-sections -z text -z now -z nodynamic-undefined-weak -z pack-relative-relocs --build-id=sha1 --nx-module-name
+
+*startfile:
+crti%O%s crtbegin%O%s --require-defined=main

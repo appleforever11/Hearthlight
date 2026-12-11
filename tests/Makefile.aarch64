@@ -1,0 +1,57 @@
+# Builds the application for the Switch 2's processor with the test bench
+# (frames_shim.cpp) linked in, for tests/emulate_aarch64.py:
+#
+#   make                            # first: build/*.o, the ones the .nro was made from
+#   make -f Makefile.host frames     # then, the same session drawn on the desktop
+#   make -C tests -f Makefile.aarch64 emulate
+#
+# The application's object files are linked in the .nro's order, and the bench
+# follows them with its code in a section of its own, a page after the image
+# (bench.ld), so the application's code sits at the addresses it has in the
+# .nro. The emulator checks that, byte for byte against the .nro, before
+# running anything.
+#
+# Needs devkitPro (DEVKITPRO, /opt/devkitpro by default) and, for the emulator,
+# the Python packages unicorn, pyelftools and numpy (PYTHON, python3 by default).
+
+DEVKITPRO ?= /opt/devkitpro
+CXX      := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
+
+BUILD := build
+# Named exactly as the .nro's own link, as the linker stores the output's
+# name in the image.
+ELF   := $(BUILD)/Hearthlight.elf
+SHIM  := $(BUILD)/frames_shim.o
+
+APP_OBJECTS := ../build/color.o ../build/config.o ../build/schedule.o ../build/canvas.o ../build/icons.o \
+               ../build/scene.o ../build/text.o ../build/app.o ../build/input.o ../build/screens.o \
+               ../build/widgets.o ../build/switch_main.o
+
+# The .nro's compile flags, and no unwind tables: the bench must add nothing
+# to any section but its own, which is why every function in frames_shim.cpp
+# is placed in it explicitly. The emulator checks the result against the .nro.
+FLAGS := -D__SWITCH__ -D__SWITCH2__ -I$(DEVKITPRO)/portlibs/switch2/include -g -Wall -O2 -mtp=soft -fPIE -I../src \
+         -I$(DEVKITPRO)/libounce/include -fno-exceptions -fno-rtti -std=gnu++20 \
+         -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-jump-tables
+
+PYTHON ?= python3
+
+.PHONY: all emulate clean
+all: $(ELF)
+
+$(SHIM): frames_shim.cpp frames_shim.h $(wildcard ../src/*/*.h)
+	@mkdir -p $(BUILD)
+	$(CXX) $(FLAGS) -c $< -o $@
+
+# The bench comes last, after the libraries, so nothing of theirs moves either.
+# bench.specs is switch.specs with the bench's script added ahead of the console's.
+$(ELF): $(APP_OBJECTS) $(SHIM) bench.ld bench.specs
+	$(CXX) -specs=bench.specs -g -mtp=soft -fPIE \
+	    -Wl,-Map,$(BUILD)/hearthlight.map $(APP_OBJECTS) -L$(DEVKITPRO)/portlibs/switch2/lib \
+	    -L$(DEVKITPRO)/libounce/lib -lnx $(SHIM) -o $@
+
+emulate: $(ELF)
+	$(PYTHON) emulate_aarch64.py
+
+clean:
+	rm -rf $(BUILD) out-aarch64

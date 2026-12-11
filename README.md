@@ -19,11 +19,12 @@ Nintendo Switch 2 homebrew, behind a simpler interface. *Warm light for late nig
 > to color the whole display, and finding one is the open problem this project exists for.
 > See [Where it is stuck](#where-it-is-stuck).
 >
-> **2. The `.nro` has not been run on a Switch 2 by its author yet.** It was built for the
-> Switch 2 and checked structurally. The app code passes its self-tests on a desktop, and so
-> does the Switch 2 entry point, run there against a stand-in for libounce that follows
-> libounce's own source. Neither is the real console: the first run on hardware is still to
-> happen. If you try it, please say what happened in an issue: it helps more than you'd think.
+> **2. The `.nro` has not been run on a Switch 2 by its author yet.** Off the console it has
+> been checked three ways: structurally; by its app code and its entry point passing self-tests
+> on a desktop; and by running the `.nro`'s own machine code in an ARM64 emulator, where it
+> drew the same frames as the desktop build, pixel for pixel. None of that is the real console:
+> its display, touch and homebrew loader meet the build for the first time when someone runs
+> it. If you try it, please say what happened in an issue: it helps more than you'd think.
 >
 > **3. The screenshots are renders of the app's real UI code on a desktop**, not photos of a
 > console. The Switch 2 build draws with the same code.
@@ -159,6 +160,27 @@ make -f Makefile.host test           # engine, interaction and entry-point tests
 make -f Makefile.host platform-test  # the Switch 2 entry point alone, one scenario per line
 make -f Makefile.host shots          # screenshots/ (needs Python with Pillow)
 ```
+
+**The `.nro`'s own code, in an emulator**: needs devkitPro, and Python with the packages
+`unicorn`, `pyelftools` and `numpy`.
+
+```sh
+make                                # the .nro, and build/*.o: the object files it was made from
+make -f Makefile.host frames         # the frames of a scripted session, drawn on the desktop
+make -C tests -f Makefile.aarch64    # those object files again, with a test bench linked in
+make -C tests -f Makefile.aarch64 emulate   # ...run in an ARM64 emulator, and compared
+```
+
+`tests/emulate_aarch64.py` is as close as a desktop gets to running the `.nro`. It links the
+application's object files in the `.nro`'s order with a small test bench (`tests/frames_shim.cpp`),
+after first checking that every byte of the `.nro` is in that executable at the same address,
+so what runs is what ships. It loads the executable into an emulator at a nonzero address and
+starts it at `_start`: the `.nro`'s own start-up code relocates it, which is checked against an
+independent reading of the relocation table. Where the start-up needs the console's services it
+stops, the bench takes over, and a scripted session (`tests/frames.txt`: taps, drags, every
+button, the HOME menu, the dock) runs through. Every frame of that session comes out identical
+to the desktop build's, byte for byte. What it does not reach is everything only the console
+has: the display, touch and input services, the applet's focus handling, the SD card.
 
 The entry-point tests build `src/platform/switch_main.cpp` against `sim/mock/`, a stand-in for
 the libounce calls it makes whose rules are taken from libounce's source: the display's waits

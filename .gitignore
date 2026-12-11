@@ -6,10 +6,14 @@ build/
 *.map
 *.dSYM/
 
-# The test binaries are built from source
+# The test binaries and their output are built from source
 hearthlight-sim
 hearthlight-platform-test
+hearthlight-frames-host
 sim/build/
+tests/build/
+tests/out-*/
+tests/__pycache__/
 
 # The .nro is attached to each release rather than kept in git
 *.nro

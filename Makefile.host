@@ -3,6 +3,7 @@
 #   make -f Makefile.host platform-test  # the Switch 2 entry point against a libounce mock
 #   make -f Makefile.host shots          # screenshots into ./screenshots
 #   make -f Makefile.host sim            # build hearthlight-sim
+#   make -f Makefile.host frames        # the frames tests/frames.txt draws on a desktop
 CXX      ?= clang++
 CXXFLAGS ?= -std=c++20 -O2 -g -Wall -Wextra -Wno-unused-parameter -fcolor-diagnostics
 INCLUDES := -Isrc
@@ -11,7 +12,7 @@ APP_SRCS := $(wildcard src/core/*.cpp) $(wildcard src/gfx/*.cpp) $(wildcard src/
 SIM_SRCS := sim/sim_main.cpp sim/png.cpp
 HEADERS  := $(wildcard src/*/*.h)
 
-.PHONY: all sim test platform-test shots clean
+.PHONY: all sim test platform-test shots frames clean
 all: sim
 
 sim/build:
@@ -37,11 +38,22 @@ test: hearthlight-sim hearthlight-platform-test
 platform-test: hearthlight-platform-test
 	./hearthlight-platform-test
 
+# The application run from tests/frames.txt without a console. The frames go
+# to tests/out-host, for tests/emulate_aarch64.py to compare with.
+hearthlight-frames-host: $(APP_SRCS) tests/frames_shim.cpp tests/frames_host.cpp $(HEADERS)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -o $@ tests/frames_shim.cpp tests/frames_host.cpp $(APP_SRCS)
+
+frames: hearthlight-frames-host
+	rm -rf tests/out-host
+	mkdir -p tests/out-host
+	./hearthlight-frames-host tests/frames.txt tests/out-host
+
 shots: hearthlight-sim
 	@mkdir -p screenshots
 	./hearthlight-sim --shots screenshots
 	python3 tools/collage.py screenshots
 
 clean:
-	rm -f hearthlight-sim hearthlight-platform-test
+	rm -f hearthlight-sim hearthlight-platform-test hearthlight-frames-host
+	rm -rf tests/out-host tests/out-aarch64 tests/build
 	rm -rf sim/build

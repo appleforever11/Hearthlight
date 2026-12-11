@@ -1,0 +1,173 @@
+# A session with the application, as a list of what the console hands its entry
+# point on each pass of the loop. tests/frames_host runs it on a desktop;
+# tests/emulate_aarch64.py runs it through the Switch 2 build's own code.
+#
+# [input] lines, one per pass:
+#   held pressed released now_ms seconds  touch_active touch_pressed touch_released docked  x y  resume visible
+# Buttons: A 1, B 2, X 4, Y 8, L 16, R 32, + 64, - 128, Up 256, Down 512, Left 1024, Right 2048.
+# Times are in milliseconds since the start; seconds is the console's clock.
+# Touch positions are in the display layer's pixels (1280 x 720).
+
+# What the entry point gathers on a console that has everything working,
+# in the order it gathers it.
+[diagnostics]
+Hearthlight 0.1.0 alpha
+System 23.0.1
+kaiHEN: HEN process 0x1a2b, protocol 1
+Mode: handheld
+Display layer: 1280 x 720
+Touch: reported in 1280 x 720
+Config: defaults (no file yet)
+Console clock: 10:22 PM
+
+[display probe]
+Display probe: layer 1280 x 720, two images
+Buffers: presented and returned within 1 ms
+Compose: one layer, full screen, opaque
+
+[services probe]
+System services:
+apm, psm, spsm: reachable
+vi:m, vi:s: denied (no compositor access)
+set:sys: reachable, no display colour commands
+
+[input]
+# Start-up: the first frame.
+0 0 0 0 80520 0 0 0 0 0 0 0 1
+0 0 0 16 80520 0 0 0 0 0 0 0 1
+
+# Tap the Evening preset: press, then release.
+0 0 0 32 80520 1 1 0 0 338 444 0 1
+0 0 0 48 80520 0 0 1 0 338 444 0 1
+
+# Tap Candle.
+0 0 0 64 80520 1 1 0 0 740 444 0 1
+0 0 0 80 80520 0 0 1 0 740 444 0 1
+
+# R: the next look.
+0 32 0 96 80520 0 0 0 0 0 0 0 1
+32 0 32 112 80520 0 0 0 0 0 0 0 1
+
+# Tap that same preset again: back to following the clock (Custom 1).
+0 0 0 128 80520 1 1 0 0 941 444 0 1
+0 0 0 144 80520 0 0 1 0 941 444 0 1
+
+# A minute passes.
+0 0 0 160 80580 0 0 0 0 0 0 0 1
+
+# Hold Y: the original, without the filter.
+0 8 0 176 80580 0 0 0 0 0 0 0 1
+8 0 8 192 80580 0 0 0 0 0 0 0 1
+
+# Drag the strength slider to its right end.
+0 0 0 208 80580 1 1 0 0 300 325 0 1
+0 0 0 224 80580 1 0 0 0 520 325 0 1
+0 0 0 240 80580 0 0 1 0 520 325 0 1
+
+# The delayed save comes due; nothing is redrawn.
+0 0 0 900 80580 0 0 0 0 0 0 0 1
+
+# Minus pauses the filter; Minus again resumes it.
+0 128 0 916 80580 0 0 0 0 0 0 0 1
+128 0 128 932 80580 0 0 0 0 0 0 0 1
+0 128 0 948 80580 0 0 0 0 0 0 0 1
+128 0 128 964 80580 0 0 0 0 0 0 0 1
+
+# Open Fine-tune.
+0 0 0 980 80580 1 1 0 0 578 50 0 1
+0 0 0 996 80580 0 0 1 0 578 50 0 1
+
+# Drag the colour temperature to the left (warmer).
+0 0 0 1012 80580 1 1 0 0 340 241 0 1
+0 0 0 1028 80580 1 0 0 0 480 241 0 1
+0 0 0 1044 80580 0 0 1 0 480 241 0 1
+
+# Tap the saturation track.
+0 0 0 1060 80580 1 1 0 0 420 299 0 1
+0 0 0 1076 80580 0 0 1 0 420 299 0 1
+
+# Drag hue from the middle to the left.
+0 0 0 1092 80580 1 1 0 0 340 350 0 1
+0 0 0 1108 80580 1 0 0 0 260 350 0 1
+0 0 0 1124 80580 0 0 1 0 260 350 0 1
+
+# Drag gamma.
+0 0 0 1140 80580 1 1 0 0 300 466 0 1
+0 0 0 1156 80580 0 0 1 0 300 466 0 1
+
+# Drag luminance.
+0 0 0 1172 80580 1 1 0 0 400 524 0 1
+0 0 0 1188 80580 0 0 1 0 400 524 0 1
+
+# Untick the red channel, then keep only blue.
+0 0 0 1204 80580 1 1 0 0 740 522 0 1
+0 0 0 1220 80580 0 0 1 0 740 522 0 1
+0 0 0 1236 80580 1 1 0 0 1024 612 0 1
+0 0 0 1252 80580 0 0 1 0 1024 612 0 1
+
+# Reset the look.
+0 0 0 1268 80580 1 1 0 0 1120 487 0 1
+0 0 0 1284 80580 0 0 1 0 1120 487 0 1
+
+# D-pad: Down moves the focus, Right turns the focused slider up.
+0 512 0 1300 80580 0 0 0 0 0 0 0 1
+512 0 512 1316 80580 0 0 0 0 0 0 0 1
+0 2048 0 1332 80580 0 0 0 0 0 0 0 1
+2048 0 2048 1348 80580 0 0 0 0 0 0 0 1
+
+# B: back to Home.
+0 2 0 1364 80580 0 0 0 0 0 0 0 1
+2 0 2 1380 80580 0 0 0 0 0 0 0 1
+
+# Open Schedule, and move "Dusk begins" later.
+0 0 0 1396 80580 1 1 0 0 696 50 0 1
+0 0 0 1412 80580 0 0 1 0 696 50 0 1
+0 0 0 1428 80580 1 1 0 0 340 314 0 1
+0 0 0 1444 80580 1 0 0 0 430 314 0 1
+0 0 0 1460 80580 0 0 1 0 430 314 0 1
+
+# "Same schedule when docked" off.
+0 0 0 1476 80580 1 1 0 0 1180 564 0 1
+0 0 0 1492 80580 0 0 1 0 1180 564 0 1
+
+# Open About and run both probes.
+0 0 0 1508 80580 1 1 0 0 814 50 0 1
+0 0 0 1524 80580 0 0 1 0 814 50 0 1
+0 0 0 1540 80580 1 1 0 0 813 626 0 1
+0 0 0 1556 80580 0 0 1 0 813 626 0 1
+0 0 0 1572 80580 1 1 0 0 1083 626 0 1
+0 0 0 1588 80580 0 0 1 0 1083 626 0 1
+
+# Idle past the dimming time, until the clock changes the frame.
+0 0 0 320000 80640 0 0 0 0 0 0 0 1
+
+# Any button brings the brightness back.
+0 256 0 320016 80640 0 0 0 0 0 0 0 1
+256 0 256 320032 80640 0 0 0 0 0 0 0 1
+
+# The HOME menu takes the display: a new minute passes unseen.
+0 0 0 320048 80640 0 0 0 0 0 0 0 0
+0 0 0 320064 80700 0 0 0 0 0 0 0 0
+
+# Back from the HOME menu.
+0 0 0 320080 80700 0 0 0 0 0 0 1 1
+
+# Into the dock.
+0 0 0 320096 80700 0 0 0 1 0 0 0 1
+
+# L: the previous look.
+0 16 0 320112 80700 0 0 0 1 0 0 0 1
+16 0 16 320128 80700 0 0 0 1 0 0 0 1
+
+# B back to Home, then X toggles between following the clock and staying pinned.
+0 2 0 320144 80700 0 0 0 1 0 0 0 1
+2 0 2 320160 80700 0 0 0 1 0 0 0 1
+0 4 0 320176 80700 0 0 0 1 0 0 0 1
+4 0 4 320192 80700 0 0 0 1 0 0 0 1
+
+# A touch that lands on nothing.
+0 0 0 320208 80700 1 1 0 1 640 380 0 1
+0 0 0 320224 80700 0 0 1 1 640 380 0 1
+
+# Plus closes, with a change still waiting to be saved.
+0 64 0 320240 80700 0 0 0 1 0 0 0 1
