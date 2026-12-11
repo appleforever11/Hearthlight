@@ -49,6 +49,7 @@ from unicorn import arm64_const as arm
 
 BASE = 0x40000000          # where the console would load the .nro
 STACK_SIZE = 8 << 20
+STACK_PROBE = 1 << 20       # the top of the stack, filled with a pattern to measure its use
 STACK = 0x7100000000
 HEAP = 0x7200000000
 HEAP_SIZE = 64 << 20
@@ -218,6 +219,7 @@ class Machine:
             uc.mem_write(BASE + address, data)
 
         uc.mem_map(STACK - STACK_SIZE, STACK_SIZE)
+        uc.mem_write(STACK - STACK_PROBE, b"\x5a" * STACK_PROBE)   # to see how far down the stack gets used
         uc.mem_map(HEAP, HEAP_SIZE)
         uc.mem_map(FRAMEBUFFER, WIDTH * HEIGHT * 4)
         uc.mem_map(SCRATCH, 16 << 20)
@@ -413,6 +415,12 @@ class Machine:
     def read(self, address, size):
         return bytes(self.uc.mem_read(address, size))
 
+    def stack_used(self):
+        """How far down the stack the code has got, in bytes."""
+        probe = np.frombuffer(self.read(STACK - STACK_PROBE, STACK_PROBE), dtype=np.uint8)
+        untouched = np.flatnonzero(probe != 0x5A)
+        return STACK_PROBE - int(untouched[0]) if len(untouched) else 0
+
     def keep(self, data, alignment=16):
         """A copy of `data` in memory that lasts the run; returns its address."""
         self.scratch = (self.scratch + alignment - 1) & ~(alignment - 1)
@@ -592,8 +600,8 @@ def main():
         return 1
     sizes = [length for _, length in allocations]
     print("   %d frames drawn; %.1f s of emulated time, %.2f s per frame" % (frames, seconds, seconds / max(frames, 1)))
-    print("   %d memory blocks asked for, %.1f KB in all, %.1f KB at most in one" % (
-        len(sizes), sum(sizes) / 1024, max(sizes or [0]) / 1024))
+    print("   %d memory blocks asked for, %.1f KB in all, %.1f KB at most in one; %.1f KB of stack at the deepest" % (
+        len(sizes), sum(sizes) / 1024, max(sizes or [0]) / 1024, machine.stack_used() / 1024))
 
     print("3. Comparing with the desktop's run")
     with open(os.path.join(args.host, "trace.bin"), "rb") as file:
