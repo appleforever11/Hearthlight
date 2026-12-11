@@ -13,4 +13,7 @@ sim/build/
 # The .nro is attached to each release rather than kept in git
 *.nro
 
+# Unpublished post drafts
+drafts/
+
 .DS_Store
