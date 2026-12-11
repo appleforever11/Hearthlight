@@ -17,6 +17,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -707,6 +710,35 @@ int crash_report(const SdCard &card) {
     return g_failures;
 }
 
+// The app arrives over the network from nxlink. The menu hands it the address
+// of the computer that sent it, and everything that goes to the card goes there
+// too: that is how a first run can be watched with nobody reading a screen.
+// Here the computer is a file, standing in for the connection.
+int network_log(const SdCard &card) {
+    Console &c = console();
+    c.remote_log = true;
+    const int saved = dup(1);
+    const int capture = open("/tmp/hearthlight-platform-stdout", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(saved >= 0 && capture >= 0);
+    dup2(capture, 1), close(capture);
+    Sequence seq(c);
+    seq.wait(20);
+    seq.press(HidNpadButton_R);
+    seq.wait(5);
+    seq.press(HidNpadButton_Plus);
+    const int rc = run_main();
+    std::fflush(stdout);
+    dup2(saved, 1), close(saved);
+    CHECK(rc == 0);
+    const std::string printed = read_text("/tmp/hearthlight-platform-stdout");
+    const std::string logged = read_text(card.root() + "/sdmc:/switch/Hearthlight/last-run.txt");
+    std::remove("/tmp/hearthlight-platform-stdout");
+    CHECK_MSG(printed == logged, "the computer that sent the app got %zu bytes and the card %zu", printed.size(), logged.size());
+    CHECK(logged.find("Hearthlight: how far its last run got.\nNetwork log: sent to the computer that sent the app\nDisplay: opened") !=
+          std::string::npos);
+    return g_failures;
+}
+
 // Docked: the docked schedule decides, and nothing else changes.
 int docked(const SdCard &card) {
     Console &c = console();
@@ -767,6 +799,7 @@ const Scenario kScenarios[] = {
     { "clock-tick", clock_tick },
     { "display-stalls", display_stalls },
     { "crash-report", crash_report },
+    { "network-log", network_log },
 };
 
 } // namespace

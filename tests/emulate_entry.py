@@ -53,6 +53,8 @@ SFCI, SFCO = 0x49434653, 0x4F434653        # "SFCI", "SFCO": a request's and a r
 HID_ACTIVATE_TOUCH, HEN_STATUS = 11, 0
 KAIHEN_HOMEBREW_SESSION = 65004
 kLog = "sdmc:/switch/Hearthlight/last-run.txt"
+REMOTE = object()                                         # the connection back to the computer that sent the app
+SENDER = 0x5C00A8C0                                       # 192.168.50.92: the computer, as the menu hands its address over
 HID_SESSION, RO_SESSION, HEN_SESSION = 0x20, 0x40, 0x41   # what the stand-in's service manager hands out
 FILE_SIZE = 0x20                           # room for a handle of the stand-in's card
 SERVICE = "<IIIH2x"                        # libnx's Service: session, own_handle, object_id, pointer_buffer_size
@@ -231,8 +233,14 @@ class Entry:
                      "smGetServiceWrapper", "svcCloseHandle", "svcSendSyncRequest", "svcSleepThread",
                      "framebufferCreate", "framebufferMakeLinear", "framebufferBegin", "framebufferEnd", "framebufferClose",
                      "nwindowGetDefault", "hidSetTouchScreenOutputRanges", "hidGetTouchScreenStates", "mkdir", "fopen",
-                     "fread", "fwrite", "fputc", "fclose", "fflush", "vfprintf", "exit"):
+                     "fread", "fwrite", "fputc", "fclose", "fflush", "vfprintf", "exit", "socketInitialize",
+                     "nxlinkConnectToHost", "vprintf", "puts", "putchar"):
             self.intercept(name, getattr(self, "on_" + name))
+        try:   # printf, if the build still calls it: the compiler turns one with no arguments into puts
+            self.intercept("printf", self.on_printf)
+        except KeyError:
+            pass
+        self.remote = []        # what went back to the computer that sent the app
         self.intercept_at(TRAMPOLINE, self.on_line_formatted)
         self.hook_system_counter()
         self.uc.hook_add(UC_HOOK_INTR, self.on_supervisor_call)
@@ -546,10 +554,11 @@ class Entry:
     def on_fflush(self, *_):
         return 0
 
-    def on_vfprintf(self, handle, format_, arguments, *_):
-        """A line of the log. It is formatted by the .nro's own vsnprintf, into
-        memory of ours; when that returns, the line goes to the file."""
-        self.pending_line = (handle, self.uc.reg_read(arm.UC_ARM64_REG_LR))
+    def formatted(self, sink, format_, arguments):
+        """A line of the log, to the card's file (sink: its handle) or back to the
+        computer that sent the app. It is formatted by the .nro's own vsnprintf, into
+        memory of ours; when that returns, the line goes where it belongs."""
+        self.pending_line = (sink, self.uc.reg_read(arm.UC_ARM64_REG_LR))
         # vsnprintf(text, room, format, arguments)
         self.uc.reg_write(arm.UC_ARM64_REG_X0, self.text)
         self.uc.reg_write(arm.UC_ARM64_REG_X1, 0x1000)
@@ -559,12 +568,48 @@ class Entry:
         self.uc.reg_write(arm.UC_ARM64_REG_PC, em.BASE + self.machine.executable.address("vsnprintf"))
         return None
 
+    def on_vfprintf(self, handle, format_, arguments, *_):
+        return self.formatted(handle, format_, arguments)
+
+    def on_vprintf(self, format_, arguments, *_):
+        return self.formatted(REMOTE, format_, arguments)
+
+    def on_printf(self, format_, *_):
+        if b"%" in self.text_at(format_):
+            raise RuntimeError("a printf with arguments, which this emulator does not format")
+        self.remote.append(self.text_at(format_))
+        return len(self.remote[-1])
+
+    def on_puts(self, text, *_):
+        self.remote.append(self.text_at(text) + b"\n")
+        return len(self.remote[-1])
+
+    def on_putchar(self, character, *_):
+        self.remote.append(bytes([character & 0xFF]))
+        return character & 0xFF
+
     def on_line_formatted(self, *_):
-        handle, caller = self.pending_line
+        sink, caller = self.pending_line
         self.pending_line = None
-        self.c.files[self.handles[handle]["name"]] += self.text_at(self.text)
+        text = self.text_at(self.text)
+        if sink is REMOTE:
+            self.remote.append(text)
+        else:
+            self.c.files[self.handles[sink]["name"]] += text
         self.uc.reg_write(arm.UC_ARM64_REG_PC, caller)
         return None
+
+    # ---- the connection back to the computer that sent the app
+
+    def arrived_over_network(self):
+        """What the menu hands an app it loaded over the network: the sender's address."""
+        self.uc.mem_write(em.BASE + self.machine.executable.address("__nxlink_host"), struct.pack("<I", SENDER))
+
+    def on_socketInitialize(self, *_):
+        return 0
+
+    def on_nxlinkConnectToHost(self, *_):
+        return 3    # a socket of the stand-in's
 
     def on_exit(self, code, *_):
         self.exit_code = code & 0xFF
@@ -593,6 +638,9 @@ def run(machine, trace):
     """Replays one trace; returns (what the entry point did, how it ended)."""
     console = Console(trace)
     entry = Entry(machine, console)
+    console.remote = entry.remote
+    if console.knobs.get("nxlink"):
+        entry.arrived_over_network()
     try:
         if trace["crash"]:
             report(machine, trace["crash"])
@@ -705,6 +753,9 @@ def compare(trace, console, ended):
     for path in console.files:
         if path not in trace["files"]:
             problems.append("%s on the card on the emulator's side only" % path)
+    if console.knobs.get("nxlink") and b"".join(console.remote) != (card_text(console, kLog) or "").encode("utf-8"):
+        problems.append("what the network log sent differs from what the card keeps:\n        sent: %s\n        card: %s" % (
+            b"".join(console.remote)[:200], (card_text(console, kLog) or "")[:200]))
     if console.aborted:
         # The address is where the abort routine was told it was called from, less where the image sits.
         code = console.aborted

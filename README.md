@@ -23,7 +23,7 @@ Nintendo Switch 2 homebrew, behind a simpler interface. *Warm light for late nig
 > been checked three ways: structurally; by its app code and its entry point passing self-tests
 > on a desktop; and by running the `.nro`'s own machine code in an ARM64 emulator, where it drew
 > the same frames as the desktop build, pixel for pixel, and its entry point came out of the
-> desktop tests' seventeen sessions with the same results. None of that is the real console:
+> desktop tests' eighteen sessions with the same results. None of that is the real console:
 > its display, touch and homebrew loader meet the build for the first time when someone runs
 > it. If you try it, please say what happened in an issue: it helps more than you'd think.
 >
@@ -95,7 +95,9 @@ and a way to reach the SD card.
 3. Open the homebrew menu and choose Hearthlight.
 
 If your computer is on the same network as the console, the homebrew menu can take the file over
-the network instead: press Y in the menu, then send the `.nro` with devkitPro's `nxlink`.
+the network instead: press Y in the menu, then send the `.nro` with devkitPro's `nxlink`. Sent that
+way, the app knows where it came from and sends its log back: `nxlink -a <the console's address> -s
+Hearthlight.nro` prints it as the app runs, so a first run can be watched from the computer.
 
 Hearthlight writes only inside `sdmc:/switch/Hearthlight/`: its settings file, and `last-run.txt`,
 a short note of how its last run went. It changes nothing else on the console.
@@ -194,8 +196,10 @@ that reports touch in the wrong coordinate space. Two more are about dying well:
 stops taking frames, which the libraries answer by ending the process (the entry point has put its
 own routine in place of theirs, so the error and where it came from reach the card first), and a
 processor fault, reported the same way by a handler the entry point puts in the library's place.
+The third has the app arrive over the network from `nxlink`, and expects the computer that sent it to
+receive the log, line for line, as the card keeps it.
 
-`tests/emulate_entry.py` runs those same seventeen sessions through the `.nro`'s own `main()`. With
+`tests/emulate_entry.py` runs those same eighteen sessions through the `.nro`'s own `main()`. With
 `make -f Makefile.host traces`, the entry-point tests record each session as a trace: the card and
 the console as the app finds them, the console's settings at every poll, and what the app then did.
 The emulator answers the console's side from Python (the clock, the gamepad and touch screen, the
@@ -204,7 +208,7 @@ at the thread pointer the way the libraries lay them out) and lets everything el
 `main()`, the libraries' inline code that builds those requests, the C library's formatting and
 parsing of the config file. It then checks that the app did what it did on the desktop: the same
 files on the card, byte for byte; the same frames; the same questions to the service manager; the
-same clock at every poll; the same way of ending. All seventeen come out the same. Two controls show
+same clock at every poll; the same way of ending. All eighteen come out the same. Two controls show
 the check is not passing for nothing: with the tint routine silenced in the emulator's memory
 (`emulate-entry CONTROL=--untinted`) every session that drew a frame is reported different, and so
 is a trace with one button press added to it. Like the desktop tests, this checks the build against

@@ -29,6 +29,7 @@
 #include "ui/app.h"
 
 #if !HL_STAND_IN
+#include <netinet/in.h> // struct in_addr, which the library's nxlink header only names
 extern "C" {
 extern const u8 _start[]; // The image's first byte, where the loader put it
 }
@@ -55,6 +56,7 @@ bool g_config_loaded = false, g_config_saved = true;
 int g_touch_space = 0; // 0: unknown, 1: the layer's own pixels
 bool g_touch_on = false;
 FILE *g_log = nullptr; // Null when the card will not take the log
+bool g_remote = false; // The log goes to the computer that sent the app over the network, too
 
 // Started afresh with every run and flushed line by line, so a run that dies
 // still leaves what came before that.
@@ -67,6 +69,14 @@ void log_open() {
 
 void log_line(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void log_line(const char *format, ...) {
+    if (g_remote) {
+        va_list args;
+        va_start(args, format);
+        std::vprintf(format, args);
+        va_end(args);
+        std::putchar('\n');
+        std::fflush(stdout);
+    }
     if (!g_log)
         return;
     va_list args;
@@ -274,6 +284,38 @@ Result open_display(Framebuffer &fb) {
     std::exit(1);
 }
 
+// Sent over the network by nxlink, the app is told where to send its output.
+// That is how a first run can be watched from the computer that sent it, with
+// nobody reading a screen: what goes to the card goes there too.
+void open_network_log() {
+    Result rc = 0;
+    int connected = -1;
+#if HL_STAND_IN
+    if (!hlmock::console().remote_log)
+        return;
+    connected = 3;
+#else
+    if (__nxlink_host.s_addr == 0)
+        return;
+    rc = socketInitializeDefault();
+    if (R_SUCCEEDED(rc))
+        connected = nxlinkStdio();
+#endif
+    if (R_FAILED(rc)) {
+        log_line("Network log: the console would not open its sockets (%u-%04u)", static_cast<unsigned>(R_MODULE(rc)),
+                 static_cast<unsigned>(R_DESCRIPTION(rc)));
+        return;
+    }
+    if (connected < 0) {
+        log_line("Network log: the computer that sent the app did not take the connection");
+        return;
+    }
+    g_remote = true;
+    std::printf("Hearthlight: how far its last run got.\n"); // The log's first line, as the card has it
+    std::fflush(stdout);
+    log_line("Network log: sent to the computer that sent the app");
+}
+
 } // namespace
 
 // ---- What the card keeps when the process dies before the end
@@ -339,6 +381,7 @@ int main(int argc, char **argv) {
     (void)argc, (void)argv;
 
     log_open();
+    open_network_log();
     Config config = default_config();
     g_config_loaded = config_load(config, kConfigPath, default_config());
     g_config = config;
