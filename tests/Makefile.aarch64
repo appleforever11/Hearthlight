@@ -1,9 +1,15 @@
 # Builds the application for the Switch 2's processor with the test bench
-# (frames_shim.cpp) linked in, for tests/emulate_aarch64.py:
+# (frames_shim.cpp) linked in, for tests/emulate_aarch64.py, and the entry point's
+# own main() for tests/emulate_entry.py:
 #
 #   make                            # first: build/*.o, the ones the .nro was made from
-#   make -f Makefile.host frames     # then, the same session drawn on the desktop
+#   make -f Makefile.host frames     # then, the same session drawn on a desktop
 #   make -C tests -f Makefile.aarch64 emulate
+#
+# and for the entry point, main() of the .nro itself:
+#
+#   make -f Makefile.host traces     # the desktop's record of the entry point's scenarios
+#   make -C tests -f Makefile.aarch64 emulate-entry            # CONTROL=--untinted runs the control
 #
 # The application's object files are linked in the .nro's order, and the bench
 # follows them with its code in a section of its own, a page after the image
@@ -36,7 +42,7 @@ FLAGS := -D__SWITCH__ -D__SWITCH2__ -I$(DEVKITPRO)/portlibs/switch2/include -g -
 
 PYTHON ?= python3
 
-.PHONY: all emulate clean
+.PHONY: all emulate emulate-entry clean
 all: $(ELF)
 
 $(SHIM): frames_shim.cpp frames_shim.h $(wildcard ../src/*/*.h)
@@ -52,6 +58,13 @@ $(ELF): $(APP_OBJECTS) $(SHIM) bench.ld bench.specs
 
 emulate: $(ELF)
 	$(PYTHON) emulate_aarch64.py
+
+# The .nro's own main(), replaying the scenarios the desktop recorded in
+# tests/out-host/traces (make -f Makefile.host traces). CONTROL=--untinted
+# silences the tint in the emulator's memory: every scenario that drew a frame
+# must then be reported different, or the replay is passing for nothing.
+emulate-entry: $(ELF)
+	$(PYTHON) emulate_entry.py $(CONTROL)
 
 clean:
 	rm -rf $(BUILD) out-aarch64

@@ -23,6 +23,7 @@
 #include <cstring>
 #include <cstdarg>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -227,14 +228,102 @@ bool asked_for(const Console &c, const std::vector<std::string> &tail) {
 const std::vector<std::string> kDisplayProbe{"vi:u", "vi:s", "vi:m", "nvdrv", "nvdrv:a", "nvdrv:s", "nvdrv:t"};
 const std::vector<std::string> kServicesProbe{"omm", "lbl", "pdm", "apm", "psm", "set:sys", "bpc", "spsm"};
 
+// A record of a run, for tests/emulate_entry.py to replay through the .nro's own
+// entry point: the card and the console as the app finds them, what the console
+// was set to on each poll, then what the app did. Written when HL_TRACE names a
+// folder (make -f Makefile.host traces).
+const SdCard *g_card = nullptr;
+const char *g_scenario = "";
+std::map<std::string, std::string> g_before; // The card's files when the app started
+std::string g_start;                         // The console's settings and clock when the app started
+bool g_traced = false;
+
+std::string card_file(const std::string &path) {
+    return read_text(g_card->root() + "/" + path);
+}
+
+std::string trace_text(int rc, const Console &c) {
+    std::string text = std::string("trace ") + g_scenario + "\n";
+    for (const auto &file : g_before)
+        text += "pre " + file.first + " " + std::to_string(file.second.size()) + "\n" + file.second;
+    text += "start " + g_start + "\n"; // A run that never reaches its loop has no poll to tell this
+    for (const std::string &poll : c.polls)
+        text += "poll " + poll + "\n";
+    char line[1024];
+    std::snprintf(line, sizeof(line), "end rc=%d aborted=%u ran_away=%d iterations=%d now_ns=%llu sleeps=%d\n", rc,
+                  (unsigned)c.aborted, c.ran_away ? 1 : 0, c.iterations, (unsigned long long)c.now_ns, c.sleeps);
+    text += line;
+    std::string creates;
+    for (int call : c.create_calls)
+        creates += (creates.empty() ? "" : ",") + std::to_string(call);
+    std::snprintf(line, sizeof(line),
+                  "display create=%s ranges_asked=%d range=%dx%d ranges_after_activation=%d activation_asks=%d "
+                  "activated=%d touch_reads=%d touches_reported=%u last_touch=%ux%u linear=%d begin_twice=%d "
+                  "end_without_begin=%d in_begin=%d begins=%d ends=%d closes=%d\n",
+                  creates.c_str(), c.ranges_asked, c.range_w, c.range_h, c.ranges_after_activation ? 1 : 0,
+                  c.touch_activation_asks, c.touch_activated ? 1 : 0, c.touch_reads, (unsigned)c.touches_reported,
+                  (unsigned)c.last_touch_x, (unsigned)c.last_touch_y, c.linear_made ? 1 : 0, c.begin_twice ? 1 : 0,
+                  c.end_without_begin ? 1 : 0, c.in_begin ? 1 : 0, c.begins, c.ends, c.closes);
+    text += line;
+    text += "requests";
+    for (const std::string &name : c.service_requests)
+        text += " " + name;
+    text += "\nframes";
+    char hash[16];
+    for (const Console::Frame &frame : c.frames) {
+        std::snprintf(hash, sizeof(hash), " %08x", frame.hash);
+        text += hash;
+    }
+    text += "\n";
+    if (g_card) {
+        text += "card";
+        for (const std::string &entry : g_card->list())
+            text += " " + entry;
+        text += "\n";
+        for (const std::string &entry : g_card->list()) {
+            if (entry.back() == '/')
+                continue;
+            const std::string content = card_file(entry);
+            text += "file " + entry + " " + std::to_string(content.size()) + "\n" + content;
+        }
+    }
+    return text;
+}
+
+void write_trace(int rc) {
+    const char *folder = std::getenv("HL_TRACE");
+    if (!folder || g_traced || !g_card)
+        return;
+    g_traced = true;
+    const std::string path = std::string(folder) + "/" + g_scenario + ".trace";
+    if (FILE *fp = std::fopen(path.c_str(), "wb")) {
+        const std::string text = trace_text(rc, console());
+        std::fwrite(text.data(), 1, text.size(), fp);
+        std::fclose(fp);
+    }
+}
+
 int run_main() {
+    std::atexit([] { write_trace(-2); });   // An app that ends the process itself never gets further
+    if (g_card) {
+        // The card and the console as the app finds them: a scenario sets both up before this.
+        g_before.clear();
+        for (const std::string &entry : g_card->list())
+            if (entry.back() != '/')
+                g_before[entry] = card_file(entry);
+        g_start = describe(console());
+        console().trace = std::getenv("HL_TRACE") != nullptr;
+    }
+    int rc = -3;
     try {
-        return hearthlight_main(0, nullptr);
+        rc = hearthlight_main(0, nullptr);
     } catch (const Abort &abort) {
         std::printf("    the app aborted with %u-%04u\n", static_cast<unsigned>(R_MODULE(abort.result)),
                     static_cast<unsigned>(R_DESCRIPTION(abort.result)));
-        return -1;
+        rc = -1;
     }
+    write_trace(rc);
+    return rc;
 }
 
 // What has to hold after any run that ended the way the app meant it to.
@@ -635,7 +724,10 @@ int main(int argc, char **argv) {
             SdCard card;
             int failures = 1;
             if (card.ok()) {
+                g_card = &card, g_scenario = scenario.name;
                 failures = std::min(scenario.run(card), 255);
+                if (std::getenv("HL_TRACE"))
+                    write_trace(failures == 0 ? 0 : -4), g_card = nullptr;   // Before the card is erased
                 if (failures == 0) {
                     card.erase();
                 } else {

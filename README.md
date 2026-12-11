@@ -21,8 +21,9 @@ Nintendo Switch 2 homebrew, behind a simpler interface. *Warm light for late nig
 >
 > **2. The `.nro` has not been run on a Switch 2 by its author yet.** Off the console it has
 > been checked three ways: structurally; by its app code and its entry point passing self-tests
-> on a desktop; and by running the `.nro`'s own machine code in an ARM64 emulator, where it
-> drew the same frames as the desktop build, pixel for pixel. None of that is the real console:
+> on a desktop; and by running the `.nro`'s own machine code in an ARM64 emulator, where it drew
+> the same frames as the desktop build, pixel for pixel, and its entry point came out of the
+> desktop tests' fifteen sessions with the same results. None of that is the real console:
 > its display, touch and homebrew loader meet the build for the first time when someone runs
 > it. If you try it, please say what happened in an issue: it helps more than you'd think.
 >
@@ -189,6 +190,22 @@ focus state. They then run `main()` through sessions of their own: tapping prese
 the probes, the HOME menu opening over the app and closing again, the system asking the app to
 quit before a change is saved, a console with no clock, no HEN or no touch screen, and one
 that reports touch in the wrong coordinate space.
+
+`tests/emulate_entry.py` runs those same fifteen sessions through the `.nro`'s own `main()`. With
+`make -f Makefile.host traces`, the entry-point tests record each session as a trace: the card and
+the console as the app finds them, the console's settings at every poll, and what the app then did.
+The emulator answers the console's side from Python (the clock, the gamepad and touch screen, the
+display's two images and their waits, the card's files, the service manager, and requests laid out
+at the thread pointer the way the libraries lay them out) and lets everything else run as compiled:
+`main()`, the libraries' inline code that builds those requests, the C library's formatting and
+parsing of the config file. It then checks that the app did what it did on the desktop: the same
+files on the card, byte for byte; the same frames; the same questions to the service manager; the
+same clock at every poll; the same way of ending. All fifteen come out the same. Two controls show
+the check is not passing for nothing: with the tint routine silenced in the emulator's memory
+(`emulate-entry CONTROL=--untinted`) every session that drew a frame is reported different, and so
+is a trace with one button press added to it. Like the desktop tests, this checks the build against
+a model of the console, written from libounce's headers and source, so it would repeat a mistake in
+reading them: what the console's services really answer is learned only on the console.
 
 `tools/fontgen.py` regenerates the embedded bitmap font from Inter, and
 `tools/make_icon.py` regenerates the icon and banner.

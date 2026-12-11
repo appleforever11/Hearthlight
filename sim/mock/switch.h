@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include <cstdio>
+
 // types.h
 typedef uint8_t u8;
 typedef uint16_t u16;
@@ -253,7 +255,29 @@ struct Console {
     std::vector<std::string> service_requests; // smGetServiceWrapper, in order
     std::vector<Frame> frames;                  // One per presented frame
     std::vector<u32> last_frame;                // The last one as drawn, 0xAABBGGRR
+    bool trace = false;                         // Whether to keep `describe()` of each poll, for tests/emulate_entry.py
+    std::vector<std::string> polls;
 };
+
+// The console's settings as they stand, as one line of words: what a poll was run with.
+inline std::string describe(const Console &c) {
+    char line[640];
+    std::snprintf(line, sizeof(line),
+                  "buttons=%llx finger=%d x=%.9g y=%.9g focus=%d docked=%d exit=%d takes=%d clock=%d time=%d:%d:%d "
+                  "native=%dx%d ranges=%d refuse_activation=%d refuse_second=%d refuse_display=%d hen=%d max=%d "
+                  "version=%x aruid=%llx reachable=",
+                  (unsigned long long)c.buttons, c.finger_down ? 1 : 0, (double)c.finger_x, (double)c.finger_y, c.focus,
+                  c.docked ? 1 : 0, c.exit_requested ? 1 : 0, c.display_takes_frames ? 1 : 0, c.clock_readable ? 1 : 0,
+                  c.hour, c.minute, c.second, c.touch_native_w, c.touch_native_h, c.ranges_supported ? 1 : 0,
+                  c.touch_activation_refused ? 1 : 0, c.second_image_refused ? 1 : 0, c.display_refused ? 1 : 0,
+                  c.hen_present ? 1 : 0, c.max_iterations, c.system_version, (unsigned long long)c.applet_resource_user_id);
+    std::string text = line;
+    bool first = true;
+    for (const std::string &name : c.reachable)
+        text += (first ? "" : ",") + name, first = false;
+    std::snprintf(line, sizeof(line), " now_ns=%llu", (unsigned long long)c.now_ns);
+    return text + line;
+}
 
 // The one console the app runs on.
 inline Console &console() {
@@ -406,6 +430,8 @@ inline bool appletMainLoop(void) {
     }
     if (c.on_iteration)
         c.on_iteration(c.iterations);
+    if (c.trace)
+        c.polls.push_back(describe(c));
     ++c.iterations;
     return true;
 }
