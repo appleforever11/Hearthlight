@@ -92,6 +92,9 @@ and a way to reach the SD card.
    either name.
 3. Open the homebrew menu and choose Hearthlight.
 
+If your computer is on the same network as the console, the homebrew menu can take the file over
+the network instead: press Y in the menu, then send the `.nro` with devkitPro's `nxlink`.
+
 Hearthlight writes only inside `sdmc:/switch/Hearthlight/`: its settings file, and `last-run.txt`,
 a short note of how its last run went. It changes nothing else on the console.
 
