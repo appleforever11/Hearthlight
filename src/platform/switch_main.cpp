@@ -239,12 +239,19 @@ int main(int argc, char **argv) {
         if (g_app.dirty() && visible) {
             u32 stride = 0;
             uint32_t *pixels = static_cast<uint32_t *>(framebufferBegin(&fb, &stride)); // Waits for the display
-            if (pixels && stride >= static_cast<u32>(kWidth) * 4) {
+            const int row = static_cast<int>(stride / 4);
+            if (pixels && row >= kWidth) {
                 // Each frame starts from its own pixels: everything is redrawn anyway.
-                canvas.reset(pixels, kWidth, kHeight, static_cast<int>(stride / 4));
+                canvas.reset(pixels, kWidth, kHeight, row);
                 g_app.render(canvas);
-                if (g_app.tint_enabled())
-                    apply_tint(pixels, static_cast<size_t>(kWidth) * kHeight, g_app.tint());
+                if (g_app.tint_enabled()) {
+                    if (row == kWidth) {
+                        apply_tint(pixels, static_cast<size_t>(kWidth) * kHeight, g_app.tint());
+                    } else {
+                        for (int y = 0; y < kHeight; ++y) // Rows are padded
+                            apply_tint(pixels + static_cast<size_t>(y) * row, kWidth, g_app.tint());
+                    }
+                }
                 framebufferEnd(&fb);
             }
             g_app.presented();
