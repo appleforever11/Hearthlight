@@ -85,9 +85,10 @@ please get in touch.
 You need a Switch 2 with homebrew menu access (kaiHEN and its menu are what this is built for)
 and a way to reach the SD card.
 
-1. Download `Hearthlight.nro` from [Releases](../../releases).
+1. Download `Hearthlight-0.1.0-alpha.nro` from [Releases](../../releases).
 2. Put it on the SD card as `sdmc:/switch/Hearthlight/Hearthlight.nro`.
-   The folder form is what the homebrew menu expects.
+   Renaming it is optional: in a folder of its own, the homebrew menu shows it under
+   either name.
 3. Open the homebrew menu and choose Hearthlight.
 
 Hearthlight writes only inside `sdmc:/switch/Hearthlight/` (its settings file). It changes
