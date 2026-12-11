@@ -34,6 +34,9 @@ int hearthlight_main(int argc, char **argv); // switch_main.cpp's main()
 namespace {
 
 using hlmock::Abort;
+
+// The entry point's, in place of the library's (src/platform/switch_main.cpp).
+extern "C" void __libnx_exception_handler(const ThreadExceptionDump *);
 using hlmock::Console;
 
 int g_checks = 0, g_failures = 0;
@@ -235,6 +238,7 @@ const std::vector<std::string> kServicesProbe{"omm", "lbl", "pdm", "apm", "psm",
 const SdCard *g_card = nullptr;
 const char *g_scenario = "";
 std::map<std::string, std::string> g_before; // The card's files when the app started
+const ThreadExceptionDump *g_crash = nullptr; // The fault the crash handler was given, if one was
 std::string g_start;                         // The console's settings and clock when the app started
 bool g_traced = false;
 
@@ -247,6 +251,18 @@ std::string trace_text(int rc, const Console &c) {
     for (const auto &file : g_before)
         text += "pre " + file.first + " " + std::to_string(file.second.size()) + "\n" + file.second;
     text += "start " + g_start + "\n"; // A run that never reaches its loop has no poll to tell this
+    if (g_crash) {
+        char line[1024];
+        std::snprintf(line, sizeof(line), "crash desc=%x pc=%llx lr=%llx sp=%llx fp=%llx esr=%x far=%llx", g_crash->error_desc,
+                      (unsigned long long)g_crash->pc.x, (unsigned long long)g_crash->lr.x, (unsigned long long)g_crash->sp.x,
+                      (unsigned long long)g_crash->fp.x, g_crash->esr, (unsigned long long)g_crash->far.x);
+        text += line;
+        for (int i = 0; i < 29; ++i) {
+            std::snprintf(line, sizeof(line), " r%d=%llx", i, (unsigned long long)g_crash->cpu_gprs[i].x);
+            text += line;
+        }
+        text += "\n";
+    }
     for (const std::string &poll : c.polls)
         text += "poll " + poll + "\n";
     char line[1024];
@@ -647,6 +663,50 @@ int no_display(const SdCard &card) {
     return run_main();
 }
 
+// The display stops taking frames while the app is in front of it (a stall
+// somewhere behind the display). Both images are then out with the display, so
+// the library's wait for somewhere to draw runs out and it ends the process:
+// what it died of, and where it was called from, has to be on the card by then.
+int display_stalls(const SdCard &card) {
+    Console &c = console();
+    Sequence seq(c);
+    seq.wait(20);
+    seq.then([&] { c.display_takes_frames = false; });
+    seq.press(HidNpadButton_R); // Another look: somewhere to draw is asked for
+    const int rc = run_main();
+    CHECK(rc == -1);
+    CHECK(c.aborted == MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer));
+    CHECK(c.begins == 2 && c.ends == 2 && c.frames.size() == 2); // The third never began
+    CHECK(c.closes == 0);
+    CHECK(c.now_ns >= 2'000'000'000ull);
+    CHECK(log_says(card, "First frame on screen after 0 ms"));
+    CHECK(log_says(card, "Aborted with 345-0021, called from 0x"));
+    return g_failures;
+}
+
+// A fault anywhere in the process. The handler the entry point puts in place
+// of the library's writes the registers to the card. None of that is main()'s
+// doing, so it is called by hand, with the dump a fault leaves.
+int crash_report(const SdCard &card) {
+    static ThreadExceptionDump dump = {};
+    dump.error_desc = 0x135; // A data abort
+    for (int i = 0; i < 29; ++i)
+        dump.cpu_gprs[i].x = 0x1000ull * static_cast<u64>(i + 1);
+    dump.fp.x = 0x7000123400ull, dump.lr.x = 0x123400ull, dump.sp.x = 0x7000123450ull, dump.pc.x = 0x123456ull;
+    dump.esr = 0x96000006u, dump.far.x = 0xdeadbeefull;
+    g_crash = &dump;
+    g_start = describe(console());
+    __libnx_exception_handler(&dump);
+    __libnx_exception_handler(&dump); // As a fault inside the first would bring: nothing more is written
+    CHECK(log_says(card, "Crash: exception 0x135 at 0x123456, called from 0x123400, bad address 0xdeadbeef"));
+    CHECK(log_says(card, "x0 0x1000 x1 0x2000 x2 0x3000 x3 0x4000 x4 0x5000 x5 0x6000 x6 0x7000 x7 0x8000 "));
+    CHECK(log_says(card, "x24 0x19000 x25 0x1a000 x26 0x1b000 x27 0x1c000 x28 0x1d000 "));
+    CHECK(log_says(card, "sp 0x7000123450 fp 0x7000123400 esr 0x96000006"));
+    const std::string log = read_text(card.root() + "/sdmc:/switch/Hearthlight/last-run.txt");
+    CHECK(std::count(log.begin(), log.end(), '\n') == 7); // The log's first line, and the report once
+    return g_failures;
+}
+
 // Docked: the docked schedule decides, and nothing else changes.
 int docked(const SdCard &card) {
     Console &c = console();
@@ -705,6 +765,8 @@ const Scenario kScenarios[] = {
     { "no-display", no_display, 1 },
     { "docked", docked },
     { "clock-tick", clock_tick },
+    { "display-stalls", display_stalls },
+    { "crash-report", crash_report },
 };
 
 } // namespace

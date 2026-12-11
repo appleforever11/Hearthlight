@@ -12,6 +12,8 @@
 
 #pragma once
 
+#define HL_STAND_IN 1
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -192,8 +194,9 @@ typedef struct {
 
 namespace hlmock {
 
-// runtime/diag.c: diagAbortWithResult ends the process. Here it is an exception,
-// so a test can see it.
+// runtime/diag.c: diagAbortWithResult ends the process. The entry point
+// replaces the library's (it logs first), and ends the process with this.
+// Here that is an exception, so a test can see it.
 struct Abort {
     Result result;
 };
@@ -329,10 +332,34 @@ inline Result hlmock::dispatch_in(Service *service, u32 command, const void *dat
     return 0;
 }
 
-// runtime/diag.c
-[[noreturn]] inline void diagAbortWithResult(Result rc) {
-    hlmock::abort_with(rc);
+// runtime/diag.c: the entry point defines this one (src/platform/switch_main.cpp).
+[[noreturn]] void diagAbortWithResult(Result rc);
+
+namespace hlmock {
+[[noreturn]] inline void end_process(Result result) {
+    abort_with(result);
 }
+} // namespace hlmock
+
+// arm/thread_context.h, as far as the crash handler reads it: what the
+// processor's registers were at a fault.
+typedef union {
+    u64 x;
+    u32 w;
+} CpuRegister;
+
+typedef struct {
+    u32 error_desc;
+    u32 pad[3];
+    CpuRegister cpu_gprs[29];
+    CpuRegister fp, lr, sp, pc;
+    u64 padding;
+    struct {
+        u64 low, high;
+    } fpu_gprs[32];
+    u32 pstate, afsr0, afsr1, esr;
+    CpuRegister far;
+} ThreadExceptionDump;
 
 // arm.h, svc: time only passes while the app waits.
 inline u64 armGetSystemTick(void) { return hlmock::console().now_ns; }
@@ -511,8 +538,10 @@ inline void *framebufferBegin(Framebuffer *fb, u32 *out_stride) {
     c.in_begin = true;
     const int slot = (fb->win->cur_slot + 1) % static_cast<int>(fb->num_fbs);
     if (fb->pending[slot]) {
-        if (!c.display_takes_frames)
-            hlmock::abort_with(MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer), kWaitLimitNs);
+        if (!c.display_takes_frames) {
+            c.now_ns += kWaitLimitNs;
+            diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_BadGfxDequeueBuffer));
+        }
         c.now_ns = std::max(c.now_ns, c.next_release_ns);
         c.next_release_ns = c.now_ns + kFrameNs;
         fb->pending[slot] = false;
@@ -535,8 +564,10 @@ inline void framebufferEnd(Framebuffer *fb) {
         return;
     }
     c.in_begin = false, ++c.ends;
-    if (!c.display_takes_frames)
-        hlmock::abort_with(MAKERESULT(Module_Libnx, LibnxError_BadGfxQueueBuffer), kWaitLimitNs);
+    if (!c.display_takes_frames) {
+        c.now_ns += kWaitLimitNs;
+        diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_BadGfxQueueBuffer));
+    }
     fb->pending[fb->win->cur_slot] = true;
     hlmock::capture(c, fb->buf_linear, fb->width_aligned, static_cast<u32>(fb->win->height));
 }

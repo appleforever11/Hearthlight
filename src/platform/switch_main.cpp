@@ -9,6 +9,10 @@
 // Switch 2 entry point: libounce services in, the app's frames out.
 #include <switch.h>
 
+#ifndef HL_STAND_IN
+    #define HL_STAND_IN 0 // 1 when this is built against sim/mock in place of libounce
+#endif
+
 #include <sys/stat.h>
 
 #include <cstdarg>
@@ -23,6 +27,12 @@
 
 #include "core/color.h"
 #include "ui/app.h"
+
+#if !HL_STAND_IN
+extern "C" {
+extern const u8 _start[]; // The image's first byte, where the loader put it
+}
+#endif
 
 using namespace hl;
 
@@ -49,6 +59,7 @@ FILE *g_log = nullptr; // Null when the card will not take the log
 // Started afresh with every run and flushed line by line, so a run that dies
 // still leaves what came before that.
 void log_open() {
+    mkdir(kDirectory, 0777); // Also for a fault that comes before main()
     g_log = std::fopen(kLogPath, "w");
     if (g_log)
         std::fprintf(g_log, "Hearthlight: how far its last run got.\n"), std::fflush(g_log);
@@ -69,6 +80,28 @@ void log_line(const char *format, ...) {
 void log_lines(const Diagnostics &diag, int from = 0) {
     for (int i = from; i < diag.count; ++i)
         log_line("%s", diag.lines[i].text);
+}
+
+// Where the image was loaded. Addresses in the log are counted from here, so
+// that they can be looked up in the build's Hearthlight.elf, where they start
+// at zero.
+constexpr uintptr_t image_base() {
+#if HL_STAND_IN
+    return 0;
+#else
+    return reinterpret_cast<uintptr_t>(_start);
+#endif
+}
+
+// runtime/diag.c: how the library's own routine ends the process. Here the
+// stand-in's is an exception, so that a test can see it.
+[[noreturn]] void end_process(Result result) {
+#if HL_STAND_IN
+    hlmock::end_process(result);
+#else
+    svcBreak(BreakReason_Panic, reinterpret_cast<uintptr_t>(&result), sizeof(result));
+#endif
+    __builtin_unreachable();
 }
 
 void on_save(const Config &config, void *) {
@@ -243,10 +276,68 @@ Result open_display(Framebuffer &fb) {
 
 } // namespace
 
+// ---- What the card keeps when the process dies before the end
+
+// runtime/diag.c: the libraries call this when the display has not taken a
+// frame for two seconds, and for whatever else they cannot recover from. Their
+// own hands the Result to the kernel, and the process ends there with nothing
+// on the card. The library's is weak, so this one takes its place: it writes
+// the Result, and the address it was called from, to the log first.
+void diagAbortWithResult(Result result) {
+    static bool ending = false; // One that comes while this is being logged is not logged again
+    if (!ending) {
+        ending = true;
+        const uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_extract_return_addr(__builtin_return_address(0)));
+        log_line("Aborted with %u-%04u, called from 0x%llx", static_cast<unsigned>(R_MODULE(result)),
+                 static_cast<unsigned>(R_DESCRIPTION(result)), static_cast<unsigned long long>(caller - image_base()));
+        if (g_log)
+            std::fclose(g_log), g_log = nullptr;
+    }
+    end_process(result);
+    __builtin_unreachable();
+}
+
+// runtime/exception.s: when the processor faults, the library's entry saves
+// the registers and calls this, if the program has one. Without one it ends
+// the process with nothing written. This one writes what happened, and where,
+// to the log, then returns: the library ends the process as it would have.
+extern "C" void __libnx_exception_handler(const ThreadExceptionDump *dump) {
+    static bool handling = false; // A fault while this runs comes straight back here
+    if (handling)
+        return;
+    handling = true;
+    if (!g_log)
+        log_open(); // A fault before main() opened the log
+    log_line("Crash: exception 0x%x at 0x%llx, called from 0x%llx, bad address 0x%llx", static_cast<unsigned>(dump->error_desc),
+             static_cast<unsigned long long>(dump->pc.x - image_base()),
+             static_cast<unsigned long long>(dump->lr.x - image_base()), static_cast<unsigned long long>(dump->far.x));
+    // The registers as they were, eight to a line.
+    for (int first = 0; first < 29; first += 8) {
+        char line[256];
+        int used = 0;
+        for (int i = first; i < first + 8 && i < 29; ++i)
+            used += std::snprintf(line + used, sizeof(line) - static_cast<size_t>(used), "x%d 0x%llx ", i,
+                                  static_cast<unsigned long long>(dump->cpu_gprs[i].x));
+        log_line("%s", line);
+    }
+    log_line("sp 0x%llx fp 0x%llx esr 0x%x", static_cast<unsigned long long>(dump->sp.x),
+             static_cast<unsigned long long>(dump->fp.x), static_cast<unsigned>(dump->esr));
+    if (g_log)
+        std::fclose(g_log), g_log = nullptr;
+}
+
+#if !HL_STAND_IN
+// The library gives its exception handler one kilobyte of stack, enough for one
+// that only ends the process. This one writes to the card.
+extern "C" {
+alignas(16) u8 __nx_exception_stack[0x4000];
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
+}
+#endif
+
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
 
-    mkdir(kDirectory, 0777);
     log_open();
     Config config = default_config();
     g_config_loaded = config_load(config, kConfigPath, default_config());

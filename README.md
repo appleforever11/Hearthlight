@@ -23,7 +23,7 @@ Nintendo Switch 2 homebrew, behind a simpler interface. *Warm light for late nig
 > been checked three ways: structurally; by its app code and its entry point passing self-tests
 > on a desktop; and by running the `.nro`'s own machine code in an ARM64 emulator, where it drew
 > the same frames as the desktop build, pixel for pixel, and its entry point came out of the
-> desktop tests' fifteen sessions with the same results. None of that is the real console:
+> desktop tests' seventeen sessions with the same results. None of that is the real console:
 > its display, touch and homebrew loader meet the build for the first time when someone runs
 > it. If you try it, please say what happened in an issue: it helps more than you'd think.
 >
@@ -115,7 +115,8 @@ with these notes helps most:
 
 If it does not open, closes at once, or shows nothing: `last-run.txt` is in the app's folder on the
 card. It says how far the run got (the display, touch, the first frame), and it keeps what the probe
-buttons printed. Please include it.
+buttons printed. If the console's libraries gave up, or the processor faulted, the log ends with
+the error and the addresses where it happened. Please include all of it.
 
 ## Controls
 
@@ -189,9 +190,12 @@ and two-second timeouts, the touch screen's activation and coordinate range, the
 focus state. They then run `main()` through sessions of their own: tapping presets and running
 the probes, the HOME menu opening over the app and closing again, the system asking the app to
 quit before a change is saved, a console with no clock, no HEN or no touch screen, and one
-that reports touch in the wrong coordinate space.
+that reports touch in the wrong coordinate space. Two more are about dying well: a display that
+stops taking frames, which the libraries answer by ending the process (the entry point has put its
+own routine in place of theirs, so the error and where it came from reach the card first), and a
+processor fault, reported the same way by a handler the entry point puts in the library's place.
 
-`tests/emulate_entry.py` runs those same fifteen sessions through the `.nro`'s own `main()`. With
+`tests/emulate_entry.py` runs those same seventeen sessions through the `.nro`'s own `main()`. With
 `make -f Makefile.host traces`, the entry-point tests record each session as a trace: the card and
 the console as the app finds them, the console's settings at every poll, and what the app then did.
 The emulator answers the console's side from Python (the clock, the gamepad and touch screen, the
@@ -200,12 +204,17 @@ at the thread pointer the way the libraries lay them out) and lets everything el
 `main()`, the libraries' inline code that builds those requests, the C library's formatting and
 parsing of the config file. It then checks that the app did what it did on the desktop: the same
 files on the card, byte for byte; the same frames; the same questions to the service manager; the
-same clock at every poll; the same way of ending. All fifteen come out the same. Two controls show
+same clock at every poll; the same way of ending. All seventeen come out the same. Two controls show
 the check is not passing for nothing: with the tint routine silenced in the emulator's memory
 (`emulate-entry CONTROL=--untinted`) every session that drew a frame is reported different, and so
 is a trace with one button press added to it. Like the desktop tests, this checks the build against
 a model of the console, written from libounce's headers and source, so it would repeat a mistake in
 reading them: what the console's services really answer is learned only on the console.
+
+`python3 tools/check_nro.py Hearthlight.nro` repeats what kaiHEN's loader checks in an `.nro`'s
+header before it loads the file. `python3 tools/where.py Hearthlight.elf 0x1230c` names the
+function an address in `last-run.txt` came from; it needs the `.elf` of the very build that wrote
+the log, which `make` leaves next to the `.nro`.
 
 `tools/fontgen.py` regenerates the embedded bitmap font from Inter, and
 `tools/make_icon.py` regenerates the icon and banner.

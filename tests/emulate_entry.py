@@ -38,7 +38,7 @@ import sys
 import time
 
 import numpy as np
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UC_HOOK_INTR
 
 import emulate_aarch64 as em
 from emulate_aarch64 import arm
@@ -52,6 +52,7 @@ STRIDE = WIDTH * 4
 SFCI, SFCO = 0x49434653, 0x4F434653        # "SFCI", "SFCO": a request's and a reply's mark
 HID_ACTIVATE_TOUCH, HEN_STATUS = 11, 0
 KAIHEN_HOMEBREW_SESSION = 65004
+kLog = "sdmc:/switch/Hearthlight/last-run.txt"
 HID_SESSION, RO_SESSION, HEN_SESSION = 0x20, 0x40, 0x41   # what the stand-in's service manager hands out
 FILE_SIZE = 0x20                           # room for a handle of the stand-in's card
 SERVICE = "<IIIH2x"                        # libnx's Service: session, own_handle, object_id, pointer_buffer_size
@@ -164,7 +165,7 @@ class Console:
 def read_trace(path):
     text = open(path, encoding="utf-8", newline="").read()
     trace = {"name": os.path.basename(path)[:-len(".trace")], "pre": {}, "start": {}, "polls": [], "lines": [], "files": {},
-             "card": []}
+             "card": [], "crash": {}}
     pos = 0
     while pos < len(text):
         end = text.find("\n", pos)
@@ -178,8 +179,10 @@ def read_trace(path):
             continue
         if line.startswith("poll ") or line.startswith("start "):
             poll = {}
-            for word in line.split(" ", 1)[1].split(" "):
+            for word in line.split(" ")[1:]:
                 key, _, value = word.partition("=")
+                if not key:
+                    continue
                 if key == "time":
                     poll["hour"], poll["minute"], poll["second"] = (int(v) for v in value.split(":"))
                 elif key == "native":
@@ -199,6 +202,9 @@ def read_trace(path):
             continue
         if line.startswith("card "):
             trace["card"] = line[5:].split(" ")
+            continue
+        if line.startswith("crash "):
+            trace["crash"] = {key: int(value, 16) for key, _, value in (word.partition("=") for word in line.split(" ")[1:])}
             continue
         if line.strip():
             trace["lines"].append(line)
@@ -229,6 +235,7 @@ class Entry:
             self.intercept(name, getattr(self, "on_" + name))
         self.intercept_at(TRAMPOLINE, self.on_line_formatted)
         self.hook_system_counter()
+        self.uc.hook_add(UC_HOOK_INTR, self.on_supervisor_call)
 
     def reserve(self, size):
         address, self.scratch = self.scratch, self.scratch + size
@@ -247,6 +254,24 @@ class Entry:
         answer = self.handlers[address](*[uc.reg_read(getattr(arm, "UC_ARM64_REG_X%d" % index)) for index in range(6)])
         if answer is not None:
             self.return_(answer)
+
+    def abort(self, code):
+        """What a library does when it gives up: it hands the Result to diagAbortWithResult. The
+        entry point's own routine is linked in place of the library's, and runs here."""
+        self.c.knobs["now_ns"] += WAIT_LIMIT_NS                # The wait ran out first
+        self.uc.reg_write(arm.UC_ARM64_REG_X0, code)
+        self.uc.reg_write(arm.UC_ARM64_REG_LR, em.RETURN)   # Read back as "called from", less the image's base
+        self.uc.reg_write(arm.UC_ARM64_REG_PC, em.BASE + self.machine.executable.address("diagAbortWithResult"))
+        return None
+
+    def on_supervisor_call(self, uc, kind, user):
+        """The one call to the kernel this reaches: the break that ends the process."""
+        pc = uc.reg_read(arm.UC_ARM64_REG_PC)
+        instruction = struct.unpack("<I", uc.mem_read(pc - 4, 4))[0]
+        if kind == 2 and instruction == SVC_BREAK:          # an svc, and svc #0x63
+            raise Aborted(struct.unpack("<I", uc.mem_read(uc.reg_read(arm.UC_ARM64_REG_X1), 4))[0])
+        raise RuntimeError("svc %u at %s, which this emulator does not answer" % (
+            instruction >> 5 & 0xFFFF, self.machine.executable.containing(pc - 4 - em.BASE)))
 
     def return_(self, value):
         self.uc.reg_write(arm.UC_ARM64_REG_X0, value & 0xFFFFFFFFFFFFFFFF)
@@ -443,8 +468,7 @@ class Entry:
         image["slot"] = (image["slot"] + 1) % len(image["pending"])
         if image["pending"][image["slot"]]:
             if not c.knobs["takes"]:
-                c.knobs["now_ns"] += WAIT_LIMIT_NS
-                raise Aborted(result(LIBNX, BAD_DEQUEUE))
+                return self.abort(result(LIBNX, BAD_DEQUEUE))
             c.knobs["now_ns"] = max(c.knobs["now_ns"], c.next_release_ns)
             c.next_release_ns = c.knobs["now_ns"] + FRAME_NS
             image["pending"][image["slot"]] = False
@@ -463,8 +487,7 @@ class Entry:
             return 0
         c.in_begin, c.ends = False, c.ends + 1
         if not c.knobs["takes"]:
-            c.knobs["now_ns"] += WAIT_LIMIT_NS
-            raise Aborted(result(LIBNX, BAD_QUEUE))
+            return self.abort(result(LIBNX, BAD_QUEUE))
         image["pending"][image["slot"]] = True
         self.capture()
         return 0
@@ -549,13 +572,34 @@ class Entry:
         return None
 
 
+def report(machine, fault):
+    """Calls the entry point's crash handler by hand with the fault a trace describes, as the
+    desktop test does: twice, the second time around a fault inside the first would cause."""
+    dump = bytearray(DUMP)
+    struct.pack_into("<I", dump, 0, fault["desc"])
+    for index in range(29):
+        struct.pack_into("<Q", dump, 16 + 8 * index, fault["r%d" % index])
+    for name, offset in (("fp", 248), ("lr", 256), ("sp", 264), ("pc", 272)):
+        # The two addresses inside the code are given from where the image sits in the emulator.
+        struct.pack_into("<Q", dump, offset, fault[name] + (em.BASE if name in ("lr", "pc") else 0))
+    struct.pack_into("<I", dump, 812, fault["esr"])
+    struct.pack_into("<Q", dump, 816, fault["far"])
+    machine.uc.mem_write(em.RETURN + 0x400, bytes(dump))
+    for _ in range(2):
+        machine.call_at(machine.executable.address("__libnx_exception_handler"), "__libnx_exception_handler", em.RETURN + 0x400, 0)
+
+
 def run(machine, trace):
     """Replays one trace; returns (what the entry point did, how it ended)."""
     console = Console(trace)
     entry = Entry(machine, console)
     try:
-        code, _ = machine.call("main", 0, 0)
-        ended = "exit %d" % entry.exit_code if entry.exit_code is not None else "returned %d" % (code & 0xFFFFFFFF)
+        if trace["crash"]:
+            report(machine, trace["crash"])
+            ended = "returned 0"     # Nothing of main() ran: the desktop's test only called the handler
+        else:
+            code, _ = machine.call("main", 0, 0)
+            ended = "exit %d" % entry.exit_code if entry.exit_code is not None else "returned %d" % (code & 0xFFFFFFFF)
     except Aborted as aborted:
         console.aborted = aborted.code
         ended = "aborted"
@@ -566,6 +610,8 @@ def run(machine, trace):
 
 ENDING = {0: "returned 0", -1: "aborted", -2: "exit 1"}   # how the desktop's run ended, as this one tells it
 RET = 0xD65F03C0                                           # the instruction that returns at once
+SVC_BREAK = 0xD4000001 | (0x26 << 5)                       # svc #0x26: svcBreak, which ends the process
+DUMP = 832                                                 # a ThreadExceptionDump, as the console's libraries lay it out
 
 
 def neutralise(machine, name):
@@ -613,6 +659,8 @@ def desktop_record(trace):
 def same_text(mine, theirs):
     """The same text, allowing how long things took to differ by one: the two
     tell ms and s from clocks that differ by well under a millisecond."""
+    # Where an abort was called from is an address of the build that ran: the desktop's and the .nro's differ.
+    mine, theirs = (re.sub(r"called from 0x[0-9a-f]+", "called from 0x*", text) for text in (mine, theirs))
     if mine == theirs:
         return True
     times = lambda text: re.findall(r"after (\d+) ", text)
@@ -657,6 +705,12 @@ def compare(trace, console, ended):
     for path in console.files:
         if path not in trace["files"]:
             problems.append("%s on the card on the emulator's side only" % path)
+    if console.aborted:
+        # The address is where the abort routine was told it was called from, less where the image sits.
+        code = console.aborted
+        line = "Aborted with %u-%04u, called from 0x%x" % (code & 0x1FF, code >> 9 & 0x1FFF, em.RETURN - em.BASE)
+        if line not in (card_text(console, kLog) or ""):
+            problems.append("the abort's line on the card is not '%s' but …%s" % (line, (card_text(console, kLog) or "")[-80:]))
     return problems
 
 
