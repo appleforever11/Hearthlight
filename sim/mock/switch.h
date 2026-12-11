@@ -214,6 +214,7 @@ struct Console {
     bool ranges_supported = true;                     // hidSetTouchScreenOutputRanges works (17.0.0+)
     bool touch_activation_refused = false;
     bool second_image_refused = false;                // framebufferCreate fails when it asks for two images
+    bool display_refused = false;                     // framebufferCreate fails outright: no layer to draw on
     bool hen_present = true;
     std::set<std::string> reachable = { "apm", "bpc", "omm", "psm", "set:sys", "spsm" };
     int max_iterations = 20000;                       // Then appletMainLoop() gives up
@@ -445,7 +446,7 @@ inline Result framebufferCreate(Framebuffer *fb, NWindow *win, u32 width, u32 he
     if (!fb || !win || !width || !height || format != PIXEL_FORMAT_RGBA_8888 || num_fbs < 1 || num_fbs > 3)
         return MAKERESULT(Module_Libnx, LibnxError_BadInput);
     std::memset(fb, 0, sizeof(*fb));
-    if (c.second_image_refused && num_fbs > 1)
+    if (c.display_refused || (c.second_image_refused && num_fbs > 1))
         return MAKERESULT(Module_Libnx, LibnxError_BadGfxInit);
     fb->has_init = true, fb->win = win, fb->num_fbs = num_fbs;
     fb->stride = (width * 4 + 63) & ~63u; // Bytes per row; rows end on a 64-byte GOB

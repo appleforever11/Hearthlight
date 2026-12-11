@@ -92,8 +92,8 @@ and a way to reach the SD card.
    either name.
 3. Open the homebrew menu and choose Hearthlight.
 
-Hearthlight writes only inside `sdmc:/switch/Hearthlight/` (its settings file). It changes
-nothing else on the console.
+Hearthlight writes only inside `sdmc:/switch/Hearthlight/`: its settings file, and `last-run.txt`,
+a short note of how its last run went. It changes nothing else on the console.
 
 ## Trying it on a console
 
@@ -107,6 +107,10 @@ with these notes helps most:
 - With the HOME menu opened over it and closed again: did it come back unchanged?
 - On the About tab, the lines under Diagnostics, and what the two probe buttons print.
 - Anything odd after sleep, or when the console is docked.
+
+If it does not open, closes at once, or shows nothing: `last-run.txt` is in the app's folder on the
+card. It says how far the run got (the display, touch, the first frame), and it keeps what the probe
+buttons printed. Please include it.
 
 ## Controls
 

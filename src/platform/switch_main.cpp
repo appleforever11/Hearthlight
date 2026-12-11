@@ -11,6 +11,7 @@
 
 #include <sys/stat.h>
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,17 +36,47 @@ constexpr float kPanelToLayer = 2.0f / 3.0f;
 // The app's only writing goes to this folder, next to its own .nro.
 constexpr const char *kDirectory = "sdmc:/switch/Hearthlight";
 constexpr const char *kConfigPath = "sdmc:/switch/Hearthlight/config.ini";
+// How far the last run got, for when the screen shows nothing.
+constexpr const char *kLogPath = "sdmc:/switch/Hearthlight/last-run.txt";
 
 App g_app;
 Config g_config;
 bool g_config_loaded = false, g_config_saved = true;
 int g_touch_space = 0; // 0: unknown, 1: the layer's own pixels
 bool g_touch_on = false;
+FILE *g_log = nullptr; // Null when the card will not take the log
+
+// Started afresh with every run and flushed line by line, so a run that dies
+// still leaves what came before that.
+void log_open() {
+    g_log = std::fopen(kLogPath, "w");
+    if (g_log)
+        std::fprintf(g_log, "Hearthlight: how far its last run got.\n"), std::fflush(g_log);
+}
+
+void log_line(const char *format, ...) __attribute__((format(printf, 1, 2)));
+void log_line(const char *format, ...) {
+    if (!g_log)
+        return;
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(g_log, format, args);
+    va_end(args);
+    std::fputc('\n', g_log);
+    std::fflush(g_log);
+}
+
+void log_lines(const Diagnostics &diag, int from = 0) {
+    for (int i = from; i < diag.count; ++i)
+        log_line("%s", diag.lines[i].text);
+}
 
 void on_save(const Config &config, void *) {
     g_config = config;
     mkdir(kDirectory, 0777);
     g_config_saved = config_save(config, kConfigPath);
+    if (!g_config_saved)
+        log_line("Settings: the card would not take config.ini");
 }
 
 // A Result as "module-description", the form error screens use.
@@ -57,9 +88,9 @@ void describe_result(char *buf, size_t size, Result rc) {
 // hidInitializeTouchScreen sends (libounce's ActivateTouchScreen), with the
 // result kept instead of the abort that helper causes when it is refused:
 // without touch, the gamepad still runs everything.
-bool activate_touch() {
+Result activate_touch() {
     const u64 aruid = appletGetAppletResourceUserId();
-    return R_SUCCEEDED(serviceDispatchIn(hidGetServiceSession(), 11, aruid, .in_send_pid = true));
+    return serviceDispatchIn(hidGetServiceSession(), 11, aruid, .in_send_pid = true);
 }
 
 // Opens each service and closes it again at once: a read-only check of what
@@ -79,17 +110,28 @@ void list_services(Diagnostics &diag, const char *const *names, int count) {
     }
 }
 
+// A probe's answers are kept in the log too, so a report can be read off the
+// card. Returns where this probe's lines begin.
+int probe_log_start(const Diagnostics &diag, const char *title) {
+    log_line("%s", title);
+    return diag.count;
+}
+
 // What the display path looks like from an ordinary app: the video and NVIDIA
 // driver services. Homebrew's own display layer does not need any of these.
 void probe_display(Diagnostics &diag, void *) {
     static const char *const names[] = { "vi:u", "vi:s", "vi:m", "nvdrv", "nvdrv:a", "nvdrv:s", "nvdrv:t" };
+    const int from = probe_log_start(diag, "Display services:");
     list_services(diag, names, static_cast<int>(sizeof(names) / sizeof(names[0])));
+    log_lines(diag, from);
 }
 
 // The services a system-wide screen filter would have to go through.
 void probe_services(Diagnostics &diag, void *) {
     static const char *const names[] = { "omm", "lbl", "pdm", "apm", "psm", "set:sys", "bpc", "spsm" };
+    const int from = probe_log_start(diag, "System services:");
     list_services(diag, names, static_cast<int>(sizeof(names) / sizeof(names[0])));
+    log_lines(diag, from);
 }
 
 bool time_of_day(uint32_t &seconds_of_day) {
@@ -163,18 +205,38 @@ uint32_t map_buttons(u64 pad) {
 // Opens the display with two buffers, then with one if memory is tight.
 Result open_display(Framebuffer &fb) {
     Result rc = framebufferCreate(&fb, nwindowGetDefault(), kWidth, kHeight, PIXEL_FORMAT_RGBA_8888, 2);
-    if (R_FAILED(rc)) {
+    if (R_SUCCEEDED(rc)) {
+        log_line("Display: opened, with two images");
+    } else {
+        char first[16];
+        describe_result(first, sizeof(first), rc);
         framebufferClose(&fb);
         rc = framebufferCreate(&fb, nwindowGetDefault(), kWidth, kHeight, PIXEL_FORMAT_RGBA_8888, 1);
+        if (R_SUCCEEDED(rc)) {
+            log_line("Display: two images refused (%s), opened with one", first);
+        } else {
+            describe_result(first, sizeof(first), rc);
+            log_line("Display: refused with two images and with one (%s)", first);
+        }
     }
     // Switch 2 images are block-linear: we draw into a linear shadow buffer.
-    return R_SUCCEEDED(rc) ? framebufferMakeLinear(&fb) : rc;
+    rc = R_SUCCEEDED(rc) ? framebufferMakeLinear(&fb) : rc;
+    if (R_FAILED(rc)) {
+        char text[16];
+        describe_result(text, sizeof(text), rc);
+        log_line("Display: no buffer to draw in (%s)", text);
+    }
+    return rc;
 }
 
 [[noreturn]] void fail(Result rc) {
     // Nothing can be shown without the display. Hold a moment, then return to
-    // the homebrew menu; the code is left for a debugger.
-    (void)rc;
+    // the homebrew menu; the log says why.
+    char text[16];
+    describe_result(text, sizeof(text), rc);
+    log_line("Closed: no display to draw on (%s)", text);
+    if (g_log)
+        std::fclose(g_log);
     svcSleepThread(3'000'000'000ull);
     std::exit(1);
 }
@@ -185,6 +247,7 @@ int main(int argc, char **argv) {
     (void)argc, (void)argv;
 
     mkdir(kDirectory, 0777);
+    log_open();
     Config config = default_config();
     g_config_loaded = config_load(config, kConfigPath, default_config());
     g_config = config;
@@ -195,9 +258,20 @@ int main(int argc, char **argv) {
 
     // Touch in the layer's own pixels, so no scaling is needed. It has to be
     // asked for before the touch screen is activated.
-    if (R_SUCCEEDED(hidSetTouchScreenOutputRanges(kWidth, kHeight)))
+    char text[16];
+    const Result range_rc = hidSetTouchScreenOutputRanges(kWidth, kHeight);
+    if (R_SUCCEEDED(range_rc)) {
         g_touch_space = 1;
-    g_touch_on = activate_touch();
+    } else {
+        describe_result(text, sizeof(text), range_rc);
+        log_line("Touch: no coordinate range (%s), taps are judged per tap", text);
+    }
+    const Result touch_rc = activate_touch();
+    g_touch_on = R_SUCCEEDED(touch_rc);
+    if (!g_touch_on) {
+        describe_result(text, sizeof(text), touch_rc);
+        log_line("Touch: the console refused to activate it (%s)", text);
+    }
 
     Framebuffer fb = {};
     if (R_FAILED(open_display(fb))) {
@@ -209,7 +283,9 @@ int main(int argc, char **argv) {
     time_of_day(seconds_of_day);
     App::Hooks hooks;
     hooks.save = on_save, hooks.probe_display = probe_display, hooks.probe_services = probe_services, hooks.version = kVersion;
-    g_app.init(hooks, collect_diagnostics(appletGetOperationMode() == AppletOperationMode_Console, seconds_of_day));
+    const Diagnostics diagnostics = collect_diagnostics(appletGetOperationMode() == AppletOperationMode_Console, seconds_of_day);
+    log_lines(diagnostics);
+    g_app.init(hooks, diagnostics);
     g_app.set_config(config);
 
     Canvas canvas;
@@ -219,7 +295,7 @@ int main(int argc, char **argv) {
     uint32_t touch_id = 0;
     float touch_scale = 1.0f;
     float touch_x = 0.0f, touch_y = 0.0f; // The finger's last position
-    bool was_hidden = false;
+    bool was_hidden = false, first_frame = true;
     int clock_polls = 0;
 
     while (appletMainLoop()) {
@@ -302,6 +378,10 @@ int main(int argc, char **argv) {
                     }
                 }
                 framebufferEnd(&fb);
+                if (first_frame) {
+                    first_frame = false;
+                    log_line("First frame on screen after %u ms", now_ms);
+                }
             }
             g_app.presented();
         } else if (!visible) {
@@ -320,6 +400,10 @@ int main(int argc, char **argv) {
     // The system can close the app before a change's delayed save comes due.
     if (g_app.save_pending())
         g_app.save_now();
+    const uint32_t seconds = static_cast<uint32_t>(armTicksToNs(armGetSystemTick() - start_tick) / 1'000'000'000ull);
+    log_line(g_app.wants_exit() ? "Closed with + after %u s" : "Closed by the system after %u s", seconds);
+    if (g_log)
+        std::fclose(g_log);
     framebufferClose(&fb);
     return 0;
 }

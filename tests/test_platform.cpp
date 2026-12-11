@@ -51,7 +51,7 @@ void note(const char *format, ...) {
     va_end(args);
 }
 
-#define CHECK(condition) check_impl(#condition, __LINE__, (condition), "%s", "")
+#define CHECK(condition) check_impl(#condition, __LINE__, (condition), "")
 #define CHECK_MSG(condition, ...) check_impl(#condition, __LINE__, (condition), __VA_ARGS__)
 
 void check_impl(const char *what, int line, bool passed, const char *format, ...) {
@@ -59,7 +59,7 @@ void check_impl(const char *what, int line, bool passed, const char *format, ...
     if (passed)
         return;
     ++g_failures;
-    note("    FAIL %s:%d  %s", what, line);
+    note("    FAIL line %d  %s", line, what);
     if (*format) {
         std::printf(": ");
         va_list args;
@@ -113,15 +113,18 @@ public:
         }
     }
 
-    void erase() const {
-        std::vector<std::string> entries = list();
+    void erase() const { erase(root_); }
+
+    // Removes a folder standing in for an SD card, and everything in it.
+    static void erase(const std::string &root) {
+        std::vector<std::string> entries = list(root, "");
         for (auto entry = entries.rbegin(); entry != entries.rend(); ++entry) {
             if (entry->back() == '/')
-                rmdir((root_ + "/" + entry->substr(0, entry->size() - 1)).c_str());
+                rmdir((root + "/" + entry->substr(0, entry->size() - 1)).c_str());
             else
-                std::remove((root_ + "/" + *entry).c_str());
+                std::remove((root + "/" + *entry).c_str());
         }
-        rmdir(root_.c_str());
+        rmdir(root.c_str());
     }
 
 private:
@@ -151,9 +154,7 @@ private:
     bool ok_ = false;
 };
 
-// The app's settings file as it stands on the card.
-std::string config_text(const SdCard &card) {
-    const std::string path = card.root() + "/sdmc:/switch/Hearthlight/config.ini";
+std::string read_text(const std::string &path) {
     std::string text;
     if (FILE *fp = std::fopen(path.c_str(), "rb")) {
         char chunk[1024];
@@ -165,8 +166,18 @@ std::string config_text(const SdCard &card) {
     return text;
 }
 
+// The app's settings file as it stands on the card.
+std::string config_text(const SdCard &card) {
+    return read_text(card.root() + "/sdmc:/switch/Hearthlight/config.ini");
+}
+
 bool config_says(const SdCard &card, const char *line) {
     return config_text(card).find(line) != std::string::npos;
+}
+
+// The note of how far the last run got, as it stands on the card.
+bool log_says(const SdCard &card, const char *line) {
+    return read_text(card.root() + "/sdmc:/switch/Hearthlight/last-run.txt").find(line) != std::string::npos;
 }
 
 void write_file(const SdCard &card, const std::string &relative, const std::string &text) {
@@ -261,8 +272,16 @@ int first_run(const SdCard &card) {
     CHECK(c.touch_reads == c.iterations); // Once per poll
     // Plus saved. There was no file; now there is exactly one, in the app's own folder.
     CHECK(config_says(card, "mode           = auto"));
-    const std::vector<std::string> written{"sdmc:/", "sdmc:/switch/", "sdmc:/switch/Hearthlight/", "sdmc:/switch/Hearthlight/config.ini"};
+    const std::vector<std::string> written{"sdmc:/", "sdmc:/switch/", "sdmc:/switch/Hearthlight/",
+                                           "sdmc:/switch/Hearthlight/config.ini", "sdmc:/switch/Hearthlight/last-run.txt"};
     CHECK(card.list() == written);
+    // The log says how the run went, for a first run that shows nothing.
+    CHECK(log_says(card, "Hearthlight: how far its last run got."));
+    CHECK(log_says(card, "System 23.0.1"));
+    CHECK(log_says(card, "Display: opened, with two images"));
+    CHECK(log_says(card, "Touch: reported in 1280 x 720"));
+    CHECK(log_says(card, "First frame on screen after "));
+    CHECK(log_says(card, "Closed with + after "));
     // Polled at about 60 a second, a minute of polls took close to a minute... of milliseconds:
     // 61 polls is about a second.
     CHECK(c.now_ns > 900'000'000ull && c.now_ns < 6'000'000'000ull);
@@ -294,10 +313,17 @@ int taps(const SdCard &card) {
     seq.then([&] {
         CHECK(asked_for(c, kDisplayProbe));
         CHECK(!asked_for(c, kServicesProbe));
+        CHECK(log_says(card, "Display services:"));
+        CHECK(log_says(card, "\nvi:u: refused "));
+        CHECK(!log_says(card, "System services:"));
     });
     seq.tap(kProbeServices);
     seq.wait(10);
-    seq.then([&] { CHECK(asked_for(c, kServicesProbe)); });
+    seq.then([&] {
+        CHECK(asked_for(c, kServicesProbe));
+        CHECK(log_says(card, "System services:"));
+        CHECK(log_says(card, "\nvi:u: refused ")); // The earlier probe is still in the log
+    });
     seq.press(HidNpadButton_Plus);
     const int rc = run_main();
     check_clean_exit(c, rc);
@@ -357,6 +383,8 @@ int refused_panel(const SdCard &card) {
     seq.press(HidNpadButton_Plus);
     const int rc = run_main();
     check_clean_exit(c, rc);
+    CHECK(log_says(card, "Touch: no coordinate range (345-0037), taps are judged per tap"));
+    CHECK(log_says(card, "Touch: no range set, judged per tap"));
     return g_failures;
 }
 
@@ -404,6 +432,8 @@ int touch_refused(const SdCard &card) {
     check_clean_exit(c, rc);
     CHECK(!c.touch_activated);
     CHECK(config_says(card, "manual_look    = candle"));
+    CHECK(log_says(card, "Touch: the console refused to activate it (202-0006)"));
+    CHECK(log_says(card, "Touch: not available (the console refused it)"));
     return g_failures;
 }
 
@@ -462,6 +492,7 @@ int exit_requested(const SdCard &card) {
     const int rc = run_main();
     check_clean_exit(c, rc);
     CHECK(c.iterations == 17); // Closed on the poll after the request
+    CHECK(log_says(card, "Closed by the system after "));
     CHECK(config_says(card, "manual_look    = candle")); // Saved on the way out
     return g_failures;
 }
@@ -477,6 +508,7 @@ int single_image(const SdCard &card) {
     seq.press(HidNpadButton_Plus);
     const int rc = run_main();
     check_clean_exit(c, rc, {2, 1});
+    CHECK(log_says(card, "Display: two images refused (345-0018), opened with one"));
     CHECK(c.frames.size() >= 3);
     CHECK(config_says(card, "manual_look    = candle"));
     return g_failures;
@@ -494,6 +526,7 @@ int no_clock(const SdCard &card) {
     const int rc = run_main();
     check_clean_exit(c, rc);
     CHECK(config_says(card, "manual_look    = evening"));
+    CHECK(log_says(card, "Console clock: 12:00 PM")); // The stand-in time
     return g_failures;
 }
 
@@ -507,7 +540,22 @@ int no_hen(const SdCard &card) {
     const int rc = run_main();
     check_clean_exit(c, rc);
     CHECK(c.frames.size() >= 1);
+    CHECK(log_says(card, "kaiHEN: no HEN session"));
     return g_failures;
+}
+
+// No layer to draw on at all: the app says so in the log, holds a moment and
+// closes. main() never returns, so the parent process reads the log.
+int no_display(const SdCard &card) {
+    Console &c = console();
+    c.display_refused = true;
+    if (FILE *fp = std::fopen("/tmp/hearthlight-platform-sandbox", "w")) { // Tells the parent where to look
+        std::fputs(card.root().c_str(), fp);
+        std::fclose(fp);
+    }
+    Sequence seq(c);
+    seq.wait(100); // Never reached
+    return run_main();
 }
 
 // Docked: the docked schedule decides, and nothing else changes.
@@ -549,6 +597,7 @@ int clock_tick(const SdCard &card) {
 struct Scenario {
     const char *name;
     int (*run)(const SdCard &card);
+    int closes_with = 0; // The exit code the process is expected to end with
 };
 
 const Scenario kScenarios[] = {
@@ -564,6 +613,7 @@ const Scenario kScenarios[] = {
     { "single-image", single_image },
     { "no-clock", no_clock },
     { "no-hen", no_hen },
+    { "no-display", no_display, 1 },
     { "docked", docked },
     { "clock-tick", clock_tick },
 };
@@ -604,9 +654,24 @@ int main(int argc, char **argv) {
         if (WIFSIGNALED(status)) {
             ++failed;
             std::printf("  crashed with signal %d\n", WTERMSIG(status));
-        } else if (WEXITSTATUS(status) != 0) {
+        } else if (WEXITSTATUS(status) != scenario.closes_with) {
             ++failed;
             std::printf("  FAILED\n");
+        } else if (scenario.closes_with != 0) {
+            // The app ended the process itself, as this scenario expects. The
+            // log it left behind is the result, and this process reads it.
+            const std::string sandbox = read_text("/tmp/hearthlight-platform-sandbox");
+            const std::string log = read_text(sandbox + "/sdmc:/switch/Hearthlight/last-run.txt");
+            const bool told = log.find("Display: refused with two images and with one (345-0018)") != std::string::npos &&
+                              log.find("Closed: no display to draw on (345-0018)") != std::string::npos;
+            std::remove("/tmp/hearthlight-platform-sandbox");
+            std::printf("%d checks  %s\n", 2, told ? "ok" : "FAILED");
+            if (told) {
+                SdCard::erase(sandbox);
+            } else {
+                ++failed;
+                std::printf("    (the SD card folder is left in %s)\n", sandbox.c_str());
+            }
         } else {
             std::printf("  ok\n");
         }
